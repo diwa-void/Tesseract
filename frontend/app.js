@@ -3030,6 +3030,8 @@ function bindEvents() {
       applyTheme(btn.dataset.modeChoice, { persist: true });
       mountHeroLogo();
     };
+    window.__tesseract_forceRefreshHero = () => mountHeroLogo();
+
   });
   document.querySelectorAll("[data-accent-choice]").forEach(btn => {
     btn.onclick = () => applyAccent(btn.dataset.accentChoice, { persist: true });
