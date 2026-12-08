@@ -3470,7 +3470,11 @@ function init() {
   }
   appState.account = loadStoredAccount();
   renderAccountState();
-  if (!appState.account) showLanding();
+
+  // Landing is the first-page for new and signed-out guests only. Once a user
+  // signs in (or continues as a guest) the card stays closed; sign-out brings
+  // it back, but re-opening on every load is not the behaviour any more.
+  if (!appState.account && !localStorage.getItem(ACCOUNT_KEY)) showLanding();
   closeDrawer();
   bindEvents();
 
@@ -3498,7 +3502,7 @@ function init() {
   }
 
   initTheme();
-  // Warm the landing mark once so every later sign-out shows it immediately.
+  // Warm the landing mark once, in case it is ever needed again.
   syncLandingLogo();
 
   startFirebase();
