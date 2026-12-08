@@ -393,7 +393,7 @@ aside.sidebar.open {
 }
 
 .btn-new-chat {
-  margin: 4px 14px 14px;
+  margin: 0 14px 14px;
   padding: 11px 14px;
   border-radius: var(--r-md);
   border: 0;
@@ -483,7 +483,7 @@ aside.sidebar.open {
   border-top: 1px solid var(--line);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 9px;
 }
 
 .sidebar-section {
