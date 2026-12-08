@@ -2151,7 +2151,9 @@ function accountErrorMessage(status, detail) {
   if (status === 401) return "Wrong user ID or password";
   if (status === 409) return "That user ID is already taken — sign in instead";
   if (status === 429) return "Too many attempts. Wait a few minutes, then try again";
-  if (status === 503) return "The account database is not configured on the backend";
+  if (status === 503) {
+    return "Account storage isn't set up on this backend yet (no DATABASE_URL). Chat still works as a guest.";
+  }
   return typeof detail === "string" && detail ? detail : `Request failed (HTTP ${status})`;
 }
 
@@ -3088,16 +3090,18 @@ function bindEvents() {
   $("deployTunnelBtn")?.addEventListener("click", deployTunnelSignal);
   $("themeToggleBtn")?.addEventListener("click", toggleTheme);
 
-  const appearanceToggle = $("appearanceToggle");
-  const appearancePanel = $("appearancePanel");
-  if (appearanceToggle && appearancePanel) {
-    appearanceToggle.onclick = () => {
-      const open = appearancePanel.hidden;
-      appearancePanel.hidden = !open;
-      appearanceToggle.setAttribute("aria-expanded", String(open));
-      $("appearanceSection")?.classList.toggle("open", open);
+  // Sidebar sections stay folded until their header is clicked.
+  const bindSectionToggle = (toggle, panel, section) => {
+    if (!toggle || !panel) return;
+    toggle.onclick = () => {
+      const open = panel.hidden;
+      panel.hidden = !open;
+      toggle.setAttribute("aria-expanded", String(open));
+      section?.classList.toggle("open", open);
     };
-  }
+  };
+  bindSectionToggle($("appearanceToggle"), $("appearancePanel"), $("appearanceSection"));
+  bindSectionToggle($("tunnelToggle"), $("tunnelPanel"), $("tunnelSection"));
 
   document.querySelectorAll("[data-mode-choice]").forEach(btn => {
     btn.onclick = () => {

@@ -161,17 +161,28 @@
         <div class="history-list" id="historyList"></div>
 
         <div class="sidebar-footer">
-          <div class="sidebar-section">
-            <label class="field-label" for="tunnelUrl">Tunnel URL</label>
-            <input
-              type="url"
-              id="tunnelUrl"
-              class="text-input"
-              placeholder="https://tesseract-jt4y.onrender.com"
-              autocomplete="off"
-              spellcheck="false"
-            />
-            <button type="button" id="deployTunnelBtn" class="btn-connect">Connect</button>
+          <div class="sidebar-section" id="tunnelSection">
+            <button
+              type="button"
+              id="tunnelToggle"
+              class="appearance-toggle"
+              aria-expanded="false"
+              aria-controls="tunnelPanel"
+            >
+              <span class="field-label">Tunnel URL</span>
+              <svg class="appearance-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <div class="appearance-panel" id="tunnelPanel" hidden>
+              <input
+                type="url"
+                id="tunnelUrl"
+                class="text-input"
+                placeholder="https://tesseract-jt4y.onrender.com"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <button type="button" id="deployTunnelBtn" class="btn-connect">Connect</button>
+            </div>
           </div>
 
           <div class="sidebar-section" id="appearanceSection">
