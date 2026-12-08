@@ -3030,6 +3030,12 @@ function bindEvents() {
       applyTheme(btn.dataset.modeChoice, { persist: true });
       mountHeroLogo();
     };
+    const heroMount = document.getElementById('electricLogoMount');
+    if (heroMount) {
+      const canvas = heroMount.querySelector('canvas[data-hero-canvas]') || heroMount.querySelector('canvas.metallic-paint-canvas');
+      if (canvas) paintHeroElectric(canvas);
+    }
+
     window.__tesseract_forceRefreshHero = () => mountHeroLogo();
 
   });
