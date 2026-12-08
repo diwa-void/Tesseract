@@ -3274,8 +3274,6 @@ function mountHeroLogo() {
   } catch (err) {
     console.warn("MetallicPaint skipped:", err);
   }
-  // The landing covers the hero while it is open: freeze the hidden one.
-  if (!$("authLanding")?.hidden) destroyLogo?.setPaused?.(true);
 }
 
 /** The hero's metallic logo, sized for the landing card's header.
