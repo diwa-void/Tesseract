@@ -96,7 +96,7 @@ const ACCOUNT_KEY = "tesseract_ui_v3_account";
 const ACCENT_KEY = "tesseract_accent";
 const CLOUD_MIGRATION_KEY = MIGRATION_KEY;
 const HISTORY_SAVE_MS = 1200;   // the app writes on every turn; batch the database saves
-const ACCENTS = ["ice", "ocean", "lavender", "olive", "gold", "cranberry", "black", "red", "teal", "charcoal"];
+const ACCENTS = ["ice", "violet", "ember", "mint", "rose", "sand"];
 const IMAGE_EXTS = /\.(png|jpe?g|webp)$/i;
 const PDF_EXT = /\.pdf$/i;
 
@@ -2138,10 +2138,7 @@ function saveStoredAccount(account) {
   } catch {}
 }
 
-function setAccountError(text) {
-  const el = $("authLandingError");
-  if (el) el.textContent = text ? String(text) : "";
-}
+
 
 function accountBackendUrl() {
   return normalizeTunnelUrl(appState.deployedTunnelUrl || $("tunnelUrl")?.value);
@@ -2207,43 +2204,7 @@ async function activateAccount(account, token) {
   hideLanding();
 }
 
-/** Sign in or create the account from the landing card. */
-async function submitLanding(event, creating) {
-  event?.preventDefault();
-  setAccountError("");
-  const form = creating ? $("authSignupForm") : $("authLoginForm");
-  const userEl = $(creating ? "authSignupUser" : "authLoginUser");
-  const passEl = $(creating ? "authSignupPassword" : "authLoginPassword");
-  let creds;
-  try {
-    creds = validateAccountCredentials(userEl?.value, passEl?.value, { creating });
-  } catch (err) {
-    setAccountError(err.message);
-    return;
-  }
-  const btn = form?.querySelector(".auth-landing__submit");
-  const label = btn?.textContent || "";
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = creating ? "Creating…" : "Signing in…";
-  }
-  try {
-    const data = await accountPost(creating ? "/auth/signup" : "/auth/login", creds);
-    if (!data || !data.account || !data.token) throw new Error("The backend sent an unexpected reply");
-    if (passEl) passEl.value = "";
-    await activateAccount(data.account, data.token);
-    hideLanding();
-    showNotice(creating ? `Account ${data.account.username} created` : `Signed in as ${data.account.username}`, 4000);
-  } catch (err) {
-    setAccountError(err.message);
-  } finally {
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = label;
-    }
-  }
-}
-
+/** Sign in or create the account from the landing card.  */
 async function signOutAccount() {
   const account = appState.account;
   if (!account) return;
@@ -2260,9 +2221,9 @@ async function signOutAccount() {
   appState.currentId = null;
   renderAccountState();
   loadLocal();
-  showLanding();
   showNotice("Signed out — chats are back in guest mode", 4000);
 }
+
 
 function renderAccountState() {
   const account = appState.account;
@@ -3173,24 +3134,12 @@ function bindEvents() {
     $("authModal")?.classList.add("open");
     return prepareAuthModal();
   };
+  if ($(window, "tesseractUI")) window.tesseractUI.openAuthModal = () => {
+    $("authModal")?.classList.add("open");
+    return prepareAuthModal();
+  };
 
-  if ($("authLoginForm")) $("authLoginForm").addEventListener("submit", e => submitLanding(e, false));
-  if ($("authSignupForm")) $("authSignupForm").addEventListener("submit", e => submitLanding(e, true));
-  if ($("authGuestBtn")) $("authGuestBtn").onclick = () => hideLanding();
-  if ($("authFirebaseBtn")) {
-    $("authFirebaseBtn").onclick = async () => {
-      hideLanding();
-      $("authModal")?.classList.add("open");
-      await prepareAuthModal();
-    };
-  }
-  if ($("authRegToggle")) {
-    $("authRegToggle").addEventListener("change", () => {
-      setAccountError("");
-      const creating = !!$("authRegToggle").checked;
-      setTimeout(() => $(creating ? "authSignupUser" : "authLoginUser")?.focus(), 60);
-    });
-  }
+
 
   if ($("saveFirebaseConfigBtn")) {
     $("saveFirebaseConfigBtn").onclick = async () => {
