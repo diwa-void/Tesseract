@@ -1,30 +1,12 @@
 """
-TESSERACT backend: single-file version for Google Colab.
+TESSERACT backend: runs locally, on a cloud host (e.g., Render), or on Colab.
 
-Paste this whole file into ONE cell on a T4 runtime and run it (or `%run colab_server.py`).
-
-What it does:
-  1. Installs any missing packages (including num2words, which SmolVLM2 needs)
-  2. Loads HuggingFaceTB/SmolVLM2-2.2B-Instruct for images, and a text model for
-     plain questions (TESSERACT_TEXT_MODEL, empty string reuses the vision model)
-  3. Starts FastAPI in a background thread
-  4. Opens a Cloudflare quick tunnel and prints the public URL
-  5. Returns, so the cell finishes while the server keeps serving
-
-Re-running the cell is safe: an existing server on the port is reused instead of
-loading a second copy of the model into VRAM.
-
-Optional environment knobs (set before running the cell):
-  TESSERACT_TOKEN       shared secret. When set, /chat and /search require the
-                        X-TESSERACT-Token header (the app has a matching field)
-  TESSERACT_TEXT_MODEL  text model id, default Qwen/Qwen2.5-3B-Instruct.
-                        Set to "" to answer text with the vision model instead
-  TESSERACT_EMBED_MODEL sentence-embedding model used to index attached
-                        documents, default sentence-transformers/all-MiniLM-L6-v2.
-                        Set to "" to rank documents by keywords only
-  TESSERACT_FAKE_MODEL  =1 skips the GPU and returns canned text (UI testing)
-  TESSERACT_SKIP_LOAD   =1 imports the app without loading models or starting it
-  PORT                  default 8000
+Supports:
+  1. Cloud API mode (Groq / OpenAI-compatible): set GROQ_API_KEY or
+     TESSERACT_API_KEY (zero torch/model weight downloads, always-on friendly).
+  2. Colab / local GPU/CPU mode: loads HuggingFaceTB/SmolVLM2-2.2B-Instruct and
+     TESSERACT_TEXT_MODEL when no API key is set.
+  3. UI testing mode: set TESSERACT_FAKE_MODEL=1.
 """
 
 import importlib.util
@@ -34,11 +16,7 @@ import sys
 
 
 def _load_env_file(path: str) -> None:
-    """Read KEY=VALUE pairs from a dotenv file without overriding real env vars.
-
-    `neon deploy` writes .env.local at the repository root; loading it here means
-    the Colab cell and a local run both pick up the same service credentials.
-    """
+    """Read KEY=VALUE pairs from a dotenv file without overriding real env vars."""
     try:
         with open(path, "r", encoding="utf-8") as handle:
             lines = handle.readlines()
@@ -57,12 +35,11 @@ def _load_env_file(path: str) -> None:
         os.environ[key] = value.strip().strip('"').strip("'")
 
 
-# The unit tests stay offline and hermetic, so they skip the file.
 if os.environ.get("TESSERACT_SKIP_LOAD") != "1":
     _load_env_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".env.local"))
 
 # ----------------------------------------------------------------------------
-# 1. Dependencies (only installs what is missing)
+# 1. Dependencies (only installs what is missing in local/Colab model mode)
 # ----------------------------------------------------------------------------
 _REQUIRED = {
     "fastapi": "fastapi",
@@ -74,10 +51,6 @@ _REQUIRED = {
     "transformers": "transformers>=4.50.0",
 }
 
-# SmolVLM2's image turn depends on the processor's tiling matching the model's
-# placeholder count exactly. Later transformers releases changed that and the
-# image path dies with a reshape error, so install the build it was written
-# against instead of accepting whatever pip resolves.
 _PINS = {"transformers": "4.50.3"}
 
 
@@ -102,10 +75,17 @@ def _dependency_plan() -> list:
     return plan
 
 
+_HAS_API_KEY = bool(
+    os.environ.get("TESSERACT_API_KEY", "").strip()
+    or os.environ.get("GROQ_API_KEY", "").strip()
+)
 _installs = _dependency_plan()
-_NEEDS_DEPS = os.environ.get("TESSERACT_SKIP_LOAD") != "1" and os.environ.get("TESSERACT_FAKE_MODEL") != "1"
+_NEEDS_DEPS = (
+    os.environ.get("TESSERACT_SKIP_LOAD") != "1"
+    and os.environ.get("TESSERACT_FAKE_MODEL") != "1"
+    and not _HAS_API_KEY
+)
 
-# The Postgres driver is only installed when a database is actually configured.
 _DB_URL_ENV = (
     os.environ.get("TESSERACT_DATABASE_URL", "").strip()
     or os.environ.get("DATABASE_URL", "").strip()
@@ -115,7 +95,6 @@ if _DB_URL_ENV and os.environ.get("TESSERACT_SKIP_LOAD") != "1":
         print("Installing packages: psycopg[binary]", flush=True)
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", "psycopg[binary]"], check=True)
 
-# Same rule for the S3 client the object-storage routes use.
 if (
     os.environ.get("AWS_ENDPOINT_URL_S3", "").strip()
     and os.environ.get("TESSERACT_SKIP_LOAD") != "1"
@@ -123,6 +102,7 @@ if (
 ):
     print("Installing packages: boto3", flush=True)
     subprocess.run([sys.executable, "-m", "pip", "install", "-q", "boto3"], check=True)
+
 if _installs and _NEEDS_DEPS:
     print("Installing packages:", " ".join(_installs), flush=True)
     subprocess.run([sys.executable, "-m", "pip", "install", "-q", *_installs], check=True)
@@ -134,7 +114,7 @@ if _installs and _NEEDS_DEPS:
         )
 
 # ----------------------------------------------------------------------------
-# 2. Imports (stdlib + web layer only; torch is imported when a model loads)
+# 2. Imports
 # ----------------------------------------------------------------------------
 import base64
 import gzip
@@ -169,36 +149,43 @@ FAKE_MODEL = os.environ.get("TESSERACT_FAKE_MODEL") == "1"
 TOKEN = os.environ.get("TESSERACT_TOKEN", "").strip()
 PORT = int(os.environ.get("PORT", "8000"))
 
-MAX_CONTEXT_CHARS = 7000       # oldest turns are dropped past this
-MAX_MESSAGE_CHARS = 4000       # per-message guard against a giant paste
+API_KEY = (
+    os.environ.get("TESSERACT_API_KEY", "").strip()
+    or os.environ.get("GROQ_API_KEY", "").strip()
+)
+API_BASE_URL = (
+    os.environ.get("TESSERACT_API_BASE_URL", "https://api.groq.com/openai/v1")
+    .strip()
+    .rstrip("/")
+)
+API_TEXT_MODEL = os.environ.get(
+    "TESSERACT_API_TEXT_MODEL", "openai/gpt-oss-120b"
+).strip()
+API_VISION_MODEL = os.environ.get(
+    "TESSERACT_API_VISION_MODEL", "qwen/qwen3.8-27b"
+).strip()
+
+MAX_CONTEXT_CHARS = 7000
+MAX_MESSAGE_CHARS = 4000
 SEARCH_RESULTS = 4
 SEARCH_TTL_SEC = 600
 
-# Document retrieval. The app sends a document's chunks here once, keeps the
-# vectors itself, and embeds each question on the way in.
 EMBED_MODEL_ID = os.environ.get(
     "TESSERACT_EMBED_MODEL", "sentence-transformers/all-MiniLM-L6-v2"
 ).strip()
-EMBED_MAX_TEXTS = 64           # per request (the frontend sends 48)
-EMBED_MAX_CHARS = 4000         # per text
-EMBED_MAX_TOTAL = 64000        # per request, roughly one batch of chunks
+EMBED_MAX_TEXTS = 64
+EMBED_MAX_CHARS = 4000
+EMBED_MAX_TOTAL = 64000
 
-# Chat history in Postgres, optional. When a connection string is set the app
-# keeps its threads in the database as well as in the browser, so a cleared
-# cache or a second device still finds them. Unset: browser storage only.
 DATABASE_URL = (
     os.environ.get("TESSERACT_DATABASE_URL", "").strip()
     or os.environ.get("DATABASE_URL", "").strip()
 )
 HISTORY_TABLE = "chat_sessions"
-HISTORY_MAX_SESSIONS = 200             # one save is a full rewrite of the list
-HISTORY_MAX_BYTES = 4 * 1024 * 1024    # per save request, after JSON encoding
-HISTORY_TIMEOUT_SEC = 10               # connect timeout; Colab networks are slow
+HISTORY_MAX_SESSIONS = 200
+HISTORY_MAX_BYTES = 4 * 1024 * 1024
+HISTORY_TIMEOUT_SEC = 10
 
-# Accounts: a user ID and password stored in the same database. A sign-in
-# returns an opaque bearer token; only its SHA-256 hash is stored, so tokens in
-# a database dump cannot be replayed. Chats belong to the account that saved
-# them, and each token expires on its own.
 ACCOUNT_TABLE = "accounts"
 ACCOUNT_TOKEN_TABLE = "account_tokens"
 ACCOUNT_HISTORY_TABLE = "account_sessions"
@@ -206,13 +193,10 @@ ACCOUNT_USERNAME_RE = re.compile(r"^[A-Za-z0-9._-]{3,32}$")
 ACCOUNT_PASSWORD_MIN = 8
 ACCOUNT_PASSWORD_MAX = 200
 ACCOUNT_TOKEN_DAYS = 30
-ACCOUNT_FAIL_LIMIT = 8          # wrong passwords per user ID ...
-ACCOUNT_FAIL_WINDOW = 300       # ... inside this many seconds
+ACCOUNT_FAIL_LIMIT = 8
+ACCOUNT_FAIL_WINDOW = 300
 PBKDF2_ITERATIONS = 240_000
 
-# The other Neon services, all optional and all server-side: their tokens must
-# never reach the browser, so the routes below are the only way the app uses
-# them. Missing values simply turn a feature off.
 S3_ENDPOINT = os.environ.get("AWS_ENDPOINT_URL_S3", "").strip()
 S3_REGION = os.environ.get("AWS_REGION", "").strip() or "us-east-1"
 S3_KEY = os.environ.get("AWS_ACCESS_KEY_ID", "").strip()
@@ -232,13 +216,11 @@ REALTIME_READY = bool(REALTIME_URL and os.environ.get("NEON_REALTIME_SECRET", ""
 
 FUNCTION_SUFFIX = os.environ.get("NEON_FUNCTION_HOST_SUFFIX", "").strip().lstrip(".")
 BRANCH_ID = os.environ.get("NEON_BRANCH_ID", "").strip()
-
-
-STORAGE_MAX_BYTES = 25 * 1024 * 1024   # per upload
+STORAGE_MAX_BYTES = 25 * 1024 * 1024
 
 
 def _s3():
-    import boto3  # imported lazily: only the storage routes need it
+    import boto3
 
     return boto3.client(
         "s3",
@@ -250,10 +232,10 @@ def _s3():
 
 
 def function_url(slug: str) -> str:
-    """Public URL of a deployed Neon Function on this branch."""
     if not (FUNCTION_SUFFIX and BRANCH_ID):
         return ""
     return f"https://{BRANCH_ID}-{slug}.{FUNCTION_SUFFIX}/"
+
 
 SYSTEM_PROMPT = (
     "You are TESSERACT, a helpful, accurate assistant. "
@@ -265,7 +247,7 @@ SYSTEM_PROMPT = (
     "If web search results are provided, use them and mention the source numbers you relied on."
 )
 
-app = FastAPI(title="TESSERACT SmolVLM2 Backend", version="3.0.0")
+app = FastAPI(title="TESSERACT Backend", version="3.1.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -291,14 +273,7 @@ class ChatRequest(BaseModel):
     image_name: Optional[str] = None
     max_new_tokens: int = Field(default=384, ge=32, le=1024)
     stream: bool = False
-    search: Optional[bool] = None   # None = decide automatically
-
-
-class ChatResponse(BaseModel):
-    reply: str
-    model: str
-    latency_sec: float
-    sources: List["SearchResult"] = Field(default_factory=list)
+    search: Optional[bool] = None
 
 
 class SearchResult(BaseModel):
@@ -306,6 +281,13 @@ class SearchResult(BaseModel):
     url: str
     snippet: str
     domain: str
+
+
+class ChatResponse(BaseModel):
+    reply: str
+    model: str
+    latency_sec: float
+    sources: List[SearchResult] = Field(default_factory=list)
 
 
 class SearchResponse(BaseModel):
@@ -358,7 +340,6 @@ def _clean_messages(messages: List[ChatMessage]) -> List[dict]:
 
 
 def budget_messages(messages: List[dict], max_chars: int = MAX_CONTEXT_CHARS) -> List[dict]:
-    """Keep the newest turns that fit, always keeping the final user message."""
     if not messages:
         return []
     kept: List[dict] = []
@@ -373,7 +354,6 @@ def budget_messages(messages: List[dict], max_chars: int = MAX_CONTEXT_CHARS) ->
 
 
 def build_chat_messages(messages: List[ChatMessage], image) -> List[dict]:
-    """OpenAI-style message list with the image on the newest user turn."""
     cleaned = budget_messages(_clean_messages(messages))
     if not cleaned:
         cleaned = [{"role": "user", "content": "Describe this image." if image else "Hello."}]
@@ -385,8 +365,10 @@ def build_chat_messages(messages: List[ChatMessage], image) -> List[dict]:
         if idx == last_user and image is not None:
             payload.append({
                 "role": "user",
-                "content": [{"type": "image", "image": image},
-                            {"type": "text", "text": msg["content"]}],
+                "content": [
+                    {"type": "image", "image": image},
+                    {"type": "text", "text": msg["content"]},
+                ],
             })
         else:
             payload.append({"role": msg["role"], "content": msg["content"]})
@@ -394,7 +376,6 @@ def build_chat_messages(messages: List[ChatMessage], image) -> List[dict]:
 
 
 def plain_messages(payload: List[dict]) -> List[dict]:
-    """Collapse the vision payload into plain text turns for a text-only model."""
     out = []
     for msg in payload:
         content = msg["content"]
@@ -413,8 +394,7 @@ SEARCH_UA = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 )
-# Wikimedia rejects browser-shaped UAs (HTTP 429) and asks for a descriptive one.
-WIKI_UA = "TESSERACT/3.0 (self-hosted chat backend) python-urllib"
+WIKI_UA = "TESSERACT/3.1 (self-hosted chat backend) python-urllib"
 _ANCHOR = re.compile(r"<a\b[^>]*>(.*?)</a>", re.S | re.I)
 _HREF = re.compile(r"href=[\"']([^\"']+)[\"']", re.I)
 _SNIPPET = re.compile(
@@ -515,7 +495,6 @@ _BING_LINK = re.compile(r'<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>', re.
 
 
 def _unwrap_bing_link(href: str) -> str:
-    """Bing wraps every result in /ck/a?...&u=a1<base64url of the real URL>."""
     href = html_lib.unescape(href)
     if "bing.com/ck/a" not in href:
         return href
@@ -600,8 +579,6 @@ def _search_stackexchange(query: str, limit: int) -> List[SearchResult]:
 
 
 _WORD = re.compile(r"[a-z0-9]{3,}")
-# Function words only: the gate has to keep enough of the query to notice that a
-# result is unrelated, so content words stay in.
 _REL_STOPWORDS = frozenset(
     """the and for with that this from are was were you your have has had not but can could
     would should what which when where who how why does did into about than then there their
@@ -616,7 +593,6 @@ def _query_terms(query: str) -> set:
 
 
 def _relevance_hits(result: SearchResult, terms) -> int:
-    """How many of the query's content words appear in one result."""
     if not terms:
         return 0
     haystack = f"{result.title} {result.snippet} {result.url}".lower()
@@ -624,13 +600,6 @@ def _relevance_hits(result: SearchResult, terms) -> int:
 
 
 def only_relevant(results: List[SearchResult], query: str, keep_ratio: float = 0.5) -> List[SearchResult]:
-    """Drop results that share almost nothing with the query.
-
-    Keyless engines sometimes answer a query with a trending page instead of
-    real results, especially from datacenter IPs. Passing those through makes
-    the model cite irrelevant sources, so a provider that cannot produce
-    matching results is reported as a failure and the next one is tried.
-    """
     rows = list(results or [])
     terms = _query_terms(query)
     if not terms or not rows:
@@ -640,7 +609,6 @@ def only_relevant(results: List[SearchResult], query: str, keep_ratio: float = 0
 
 
 def rank_by_relevance(results: List[SearchResult], query: str) -> List[SearchResult]:
-    """Best first, for the fallback when no provider clears the gate."""
     rows = list(results or [])
     terms = _query_terms(query)
     if not terms:
@@ -667,7 +635,6 @@ _TIME_SENSITIVE = re.compile(
 
 
 def should_search(text: str) -> bool:
-    """Cheap rule for 'does this question need the live web?'."""
     t = (text or "").strip()
     if len(t) < 12 or "```" in t:
         return False
@@ -709,8 +676,6 @@ def web_search(query: str, limit: int = SEARCH_RESULTS) -> tuple[str, List[Searc
             with _CACHE_LOCK:
                 _SEARCH_CACHE[key] = (now, name, relevant)
             return name, relevant
-        # A trending page or unrelated filler: a later provider may answer, but
-        # remember the closest set so a weak answer can still cite something.
         failures.append(f"{name}: {len(results)} unrelated")
         score = sum(_relevance_hits(result, terms) for result in results)
         if best_unfiltered is None or score > best_score:
@@ -718,9 +683,6 @@ def web_search(query: str, limit: int = SEARCH_RESULTS) -> tuple[str, List[Searc
             best_score = score
 
     if best_unfiltered is not None:
-        # Nothing passed the gate, but returning no sources at all is worse than
-        # returning the closest matches: the answer can still cite and the user
-        # can see where they came from.
         name, ranked = best_unfiltered
         print(
             f"Search: nothing passed the relevance gate, falling back to unfiltered {name} results",
@@ -745,17 +707,13 @@ def ground_with_sources(prompt: str, sources: List[SearchResult]) -> str:
 
 
 # ----------------------------------------------------------------------------
-# 7. Models: loaded once, lazily, one answer at a time
+# 7. Models: API backend, fake stand-in, or local/Colab transformers
 # ----------------------------------------------------------------------------
-
-
 class _Stopped(Exception):
     """Raised when the client asked the running answer to stop."""
 
 
 class _FakeEngine:
-    """No-GPU stand-in so the UI can be exercised end to end."""
-
     def __init__(self):
         self.vision_name = "fake-vision"
         self.text_name = "fake-text"
@@ -780,7 +738,84 @@ class _FakeEngine:
             yield word + " "
 
     def abort(self) -> None:
-        """Nothing to stop: the fake engine has no model thread."""
+        pass
+
+
+class _ApiEngine:
+    """OpenAI-compatible cloud API backend (Groq) with text + vision support."""
+
+    def __init__(self):
+        self.vision_name = API_VISION_MODEL
+        self.text_name = API_TEXT_MODEL
+
+    def _format_messages(self, payload: List[dict], image) -> tuple[List[dict], str]:
+        has_image = image is not None
+        model_id = self.vision_name if has_image else self.text_name
+        formatted: List[dict] = []
+
+        for msg in payload:
+            role = msg.get("role", "user")
+            content = msg.get("content", "")
+            if isinstance(content, list):
+                parts = []
+                for item in content:
+                    if item.get("type") == "text" and item.get("text"):
+                        parts.append({"type": "text", "text": item["text"]})
+                    elif item.get("type") == "image" and item.get("image") is not None:
+                        buf = io.BytesIO()
+                        item["image"].save(buf, format="JPEG", quality=85)
+                        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+                        parts.append({
+                            "type": "image_url",
+                            "image_url": {"url": f"data:image/jpeg;base64,{b64}"},
+                        })
+                formatted.append({"role": role, "content": parts})
+            else:
+                formatted.append({"role": role, "content": str(content)})
+
+        return formatted, model_id
+
+    def reply(self, payload: List[dict], image, max_new_tokens: int) -> Iterator[str]:
+        messages, model_id = self._format_messages(payload, image)
+        body = {
+            "model": model_id,
+            "messages": messages,
+            "max_tokens": max_new_tokens,
+            "stream": True,
+        }
+        req = urllib.request.Request(
+            f"{API_BASE_URL}/chat/completions",
+            data=json.dumps(body).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {API_KEY}",
+                "Content-Type": "application/json",
+                "User-Agent": WIKI_UA,
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=90) as resp:
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", "replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    chunk_obj = json.loads(data_str)
+                    choices = chunk_obj.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta") or {}
+                    text = delta.get("content")
+                    if text:
+                        yield text
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", "replace")[:300]
+            raise RuntimeError(f"API HTTP {exc.code}: {err_body}") from exc
+
+    def abort(self) -> None:
+        pass
 
 
 class _Engine:
@@ -794,8 +829,6 @@ class _Engine:
         self.vision_name = MODEL_ID
         self.text_name = TEXT_MODEL_ID or MODEL_ID
         self._load_lock = threading.Lock()
-        # Held from the start of an answer until its model thread has ended, so
-        # two answers can never decode on the same model at once.
         self._busy = threading.Lock()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -845,7 +878,6 @@ class _Engine:
                 self.text_model.eval()
                 print(f"{TEXT_MODEL_ID} ready.")
             except Exception as exc:
-                # Vision model still answers text if the second model fails to fit.
                 print(f"Text model unavailable ({type(exc).__name__}: {exc}). Using the vision model.")
                 self.text_model = None
                 self.text_name = MODEL_ID
@@ -857,8 +889,6 @@ class _Engine:
         stop_event.clear()
 
         class _StopRequested(StoppingCriteria):
-            """Ends generate() at its next step after /stop or a disconnect."""
-
             def __call__(self, input_ids, scores, **kw):
                 return stop_event.is_set()
 
@@ -870,22 +900,14 @@ class _Engine:
             kwargs["stopping_criteria"] = StoppingCriteriaList([_StopRequested()])
 
             def _generate():
-                # torch.inference_mode() is thread-local, so it has to be entered
-                # in this thread: from the request thread it would be ignored and
-                # the whole answer would be generated with autograd enabled.
                 import torch
 
                 try:
                     with torch.inference_mode():
                         model.generate(**kwargs)
-                except BaseException as exc:  # surfaced in the consuming thread
+                except BaseException as exc:
                     failure.append(exc)
                 finally:
-                    # Always close the queue, or a crashed generate() leaves the
-                    # reader blocked forever instead of reporting the failure. The
-                    # slot is freed here, not by the request: a client that stops
-                    # or disappears never closes this generator, and only this
-                    # thread knows the model has really stopped.
                     streamer.end()
                     self._busy.release()
 
@@ -903,8 +925,6 @@ class _Engine:
                 yield chunk
             stopped = stop_event.is_set()
         finally:
-            # Never return while the model is still decoding: ask generate() to
-            # stop at its next step, then wait for the thread to exit.
             stop_event.set()
             thread.join()
             self._thread = self._streamer_obj = None
@@ -916,7 +936,6 @@ class _Engine:
 
     def reply(self, payload: List[dict], image, max_new_tokens: int) -> Iterator[str]:
         model, tokenizer, inputs = self._prepare(payload, image)
-        # One answer at a time: wait for the previous model thread to finish.
         self._busy.acquire()
         kwargs = dict(
             **inputs,
@@ -928,14 +947,6 @@ class _Engine:
         yield from self._streamer(tokenizer, kwargs)
 
     def _vision_inputs(self, payload: List[dict], image):
-        """Tokenize a vision turn the way SmolVLM2 documents it.
-
-        The template carries a bare {"type": "image"} placeholder and the
-        processor does the tiling when the picture arrives as `images=[...]`.
-        The older route (tokenising through the template with the PIL object
-        still in the message) is kept as a fallback, because a transformers
-        build that cannot take `images=` is what raised a TypeError here.
-        """
         if image is None:
             inputs = self.processor.apply_chat_template(
                 payload, add_generation_prompt=True, tokenize=True,
@@ -969,7 +980,6 @@ class _Engine:
         return moved
 
     def _prepare(self, payload: List[dict], image):
-        """Pick the model and tokenize the turn, before waiting for the slot."""
         if image is not None or not TEXT_MODEL_ID:
             self.load_vision()
             return self.vlm, self.processor.tokenizer, self._vision_inputs(payload, image)
@@ -997,12 +1007,6 @@ class _Engine:
         return self.vlm, self.processor.tokenizer, inputs
 
     def abort(self) -> None:
-        """Stop the model now and wait until its thread has exited.
-
-        Starlette never closes a sync streaming generator when the client
-        disconnects, so the client also POSTs /stop: this is the deterministic
-        way to free the model when someone presses stop.
-        """
         self._stop.set()
         streamer = self._streamer_obj
         if streamer is not None:
@@ -1021,8 +1025,6 @@ class _Engine:
 
 
 class _FakeEmbedder:
-    """Deterministic stand-in vectors so /embed works without a GPU."""
-
     name = "fake-embed"
     dim = 96
 
@@ -1038,8 +1040,6 @@ class _FakeEmbedder:
 
 
 class _Embedder:
-    """Sentence embeddings from a small transformer, loaded on first use."""
-
     name = EMBED_MODEL_ID or "disabled"
 
     def __init__(self):
@@ -1076,8 +1076,6 @@ class _Embedder:
             ).to(self.device)
             with torch.inference_mode():
                 hidden = self.model(**encoded).last_hidden_state
-            # Mean pooling over real tokens, then unit length, so a plain dot
-            # product on the client is the cosine similarity.
             mask = encoded["attention_mask"].unsqueeze(-1).to(hidden.dtype)
             pooled = (hidden * mask).sum(1) / mask.sum(1).clamp(min=1e-6)
             pooled = torch.nn.functional.normalize(pooled, p=2, dim=1)
@@ -1085,12 +1083,12 @@ class _Embedder:
         return vectors
 
 
-ENGINE = _FakeEngine() if FAKE_MODEL else _Engine()
-EMBEDDER = _FakeEmbedder() if FAKE_MODEL else _Embedder()
+ENGINE = _FakeEngine() if FAKE_MODEL else (_ApiEngine() if API_KEY else _Engine())
+EMBEDDER = (_FakeEmbedder() if FAKE_MODEL else _Embedder()) if not API_KEY else _FakeEmbedder()
 
 
 def _load_models_if_needed():
-    if isinstance(ENGINE, _FakeEngine):
+    if isinstance(ENGINE, (_FakeEngine, _ApiEngine)):
         return
     ENGINE.load_vision()
     if TEXT_MODEL_ID:
@@ -1103,7 +1101,7 @@ def _load_models_if_needed():
 @app.get("/health")
 def health():
     cuda = False
-    if not FAKE_MODEL:
+    if not (FAKE_MODEL or API_KEY):
         try:
             import torch as _torch
 
@@ -1112,8 +1110,9 @@ def health():
             cuda = False
     return {
         "status": "ok",
-        "model": ENGINE.vision_name if FAKE_MODEL else MODEL_ID,
-        "text_model": (ENGINE.text_name if not FAKE_MODEL else "fake-text"),
+        "mode": "api" if API_KEY else ("fake" if FAKE_MODEL else "local"),
+        "model": ENGINE.vision_name if (FAKE_MODEL or API_KEY) else MODEL_ID,
+        "text_model": ENGINE.text_name if (FAKE_MODEL or API_KEY) else (ENGINE.text_name if TEXT_MODEL_ID else MODEL_ID),
         "vision": True,
         "cuda": cuda,
         "search": [name for name, _ in SEARCH_PROVIDERS],
@@ -1133,7 +1132,6 @@ def search(q: str, limit: int = SEARCH_RESULTS, _: None = Depends(require_token)
 
 @app.post("/embed", response_model=EmbedResponse)
 def embed(req: EmbedRequest, _: None = Depends(require_token)):
-    """Unit vectors for document chunks and questions, used for retrieval."""
     texts = [(text or "").strip() for text in req.texts]
     if any(not text for text in texts):
         raise HTTPException(status_code=422, detail="Every text must be non-empty")
@@ -1148,7 +1146,6 @@ def embed(req: EmbedRequest, _: None = Depends(require_token)):
     try:
         vectors = EMBEDDER.encode(texts)
     except Exception as exc:
-        # The app treats this as "no embeddings" and ranks by keywords instead.
         raise HTTPException(status_code=503, detail=f"Embeddings unavailable ({type(exc).__name__})")
     return EmbedResponse(
         model=getattr(EMBEDDER, "name", ""),
@@ -1162,8 +1159,6 @@ def _reply_stream(req: ChatRequest) -> Iterator[dict]:
     image = decode_image(req.image_base64)
     payload = build_chat_messages(req.messages, image)
 
-    # Ground the newest user turn, never "whatever happens to be last": a client
-    # can end on an assistant message, and rewriting that would corrupt history.
     user_idx = -1
     for idx in range(len(payload) - 1, -1, -1):
         if payload[idx].get("role") == "user":
@@ -1211,14 +1206,9 @@ def _reply_stream(req: ChatRequest) -> Iterator[dict]:
         yield {"type": "error", "message": f"{type(exc).__name__}: {exc}"}
         return
     finally:
-        # The engine serialises answers and frees the model only once its thread
-        # has really ended, so a client that stops or vanishes cannot let the
-        # next answer overlap this one.
         ENGINE.abort()
 
     if not "".join(pieces).strip():
-        # An empty run is a failed stream, not an answer: report it as an error so
-        # the client cannot render nothing as a finished reply.
         yield {"type": "error", "message": "The model stopped before finishing its answer. Please try again."}
         return
 
@@ -1258,13 +1248,12 @@ def chat(req: ChatRequest, _: None = Depends(require_token)):
 
 @app.post("/stop")
 def stop(_: None = Depends(require_token)):
-    """Stop the answer that is running, so the GPU is free for the next one."""
     ENGINE.abort()
     return {"status": "stopped"}
 
 
 # ----------------------------------------------------------------------------
-# 9. Cloudflare tunnel
+# 9. Cloudflare tunnel (Colab / Linux self-hosted mode only)
 # ----------------------------------------------------------------------------
 TUNNEL_URL: Optional[str] = None
 _tunnel_ready = threading.Event()
@@ -1280,7 +1269,7 @@ def ensure_cloudflared() -> str:
     print("Installing cloudflared...")
     subprocess.run(
         ["wget", "-q",
-         "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64",
+         "[https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64](https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64)",
          "-O", local_bin],
         check=True,
     )
@@ -1292,7 +1281,7 @@ def _run_tunnel(port: int):
     global TUNNEL_URL
     bin_path = ensure_cloudflared()
     proc = subprocess.Popen(
-        [bin_path, "tunnel", "--url", f"http://127.0.0.1:{port}", "--no-autoupdate"],
+        [bin_path, "tunnel", "--url", f"[http://127.0.0.1](http://127.0.0.1):{port}", "--no-autoupdate"],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
     )
     url_pattern = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
@@ -1309,24 +1298,16 @@ def _run_tunnel(port: int):
 # 8b. Chat history in Postgres (optional)
 # ----------------------------------------------------------------------------
 class _HistoryStore:
-    """Chat threads kept in Postgres, one row per session.
-
-    The row holds the session exactly as the app builds it, so a restore is a
-    JSON round trip and a change to the session shape in the UI never needs a
-    schema migration. Connections are opened per call: a Colab runtime sleeps
-    and drops sockets, and a pooled dead connection would fail the next save.
-    """
-
     def __init__(self, url: str):
         self.url = url
-        self._lock = threading.Lock()   # one connection at a time, never shared
+        self._lock = threading.Lock()
 
     @property
     def enabled(self) -> bool:
         return bool(self.url)
 
     def _connect(self):
-        import psycopg  # imported lazily: not needed when no database is set
+        import psycopg
 
         return psycopg.connect(self.url, connect_timeout=HISTORY_TIMEOUT_SEC)
 
@@ -1355,7 +1336,6 @@ class _HistoryStore:
         return [row[0] for row in rows]
 
     def replace_sessions(self, sessions: List[dict]) -> int:
-        """Upsert every session and drop the ones no longer in the list."""
         ids = [str(item["id"]) for item in sessions]
         with self._lock, self._connect() as conn:
             self._schema(conn)
@@ -1372,7 +1352,6 @@ class _HistoryStore:
                         json.dumps(item),
                     ),
                 )
-            # Deleting a thread in the app means it is absent from the list.
             conn.execute(
                 f"DELETE FROM {HISTORY_TABLE} WHERE NOT (id = ANY(%s))", (ids,)
             )
@@ -1383,10 +1362,10 @@ HISTORY = _HistoryStore(DATABASE_URL)
 
 
 # ----------------------------------------------------------------------------
-# 8b2. Accounts: user ID + password, and the history each one owns
+# 8b2. Accounts
 # ----------------------------------------------------------------------------
 class _UsernameTaken(Exception):
-    """The user ID is already registered."""
+    pass
 
 
 def _new_account_id() -> str:
@@ -1394,7 +1373,6 @@ def _new_account_id() -> str:
 
 
 def _hash_password(password: str) -> str:
-    """PBKDF2-HMAC-SHA256 with a per-account salt; the password is not kept."""
     salt = secrets.token_bytes(16)
     digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, PBKDF2_ITERATIONS)
     return "pbkdf2_sha256${}${}${}".format(
@@ -1418,7 +1396,6 @@ def _verify_password(password: str, stored: str) -> bool:
 
 
 def _token_hash(token: str) -> str:
-    """Only the hash is stored, so a database dump cannot replay sessions."""
     return hashlib.sha256((token or "").encode("utf-8")).hexdigest()
 
 
@@ -1431,23 +1408,16 @@ def _password_problem(password: str) -> str:
 
 
 class _AccountStore:
-    """Accounts, sign-in tokens and per-account chat history.
-
-    History rows are keyed by (account_id, thread id), so two accounts may use
-    the same thread id without seeing each other's chats. Connections are
-    opened per call for the same reason as _HistoryStore.
-    """
-
     def __init__(self, url: str):
         self.url = url
-        self._lock = threading.Lock()   # one connection at a time, never shared
+        self._lock = threading.Lock()
 
     @property
     def enabled(self) -> bool:
         return bool(self.url)
 
     def _connect(self):
-        import psycopg  # imported lazily: not needed when no database is set
+        import psycopg
 
         return psycopg.connect(self.url, connect_timeout=HISTORY_TIMEOUT_SEC)
 
@@ -1495,7 +1465,6 @@ class _AccountStore:
         )
 
     def create(self, username: str, password: str) -> dict:
-        """Create one account; raises _UsernameTaken when the ID is used."""
         account_id, now = _new_account_id(), int(time.time())
         hashed = _hash_password(password)
         with self._lock, self._connect() as conn:
@@ -1574,7 +1543,6 @@ class _AccountStore:
         return [row[0] for row in rows]
 
     def replace_sessions(self, account_id: str, sessions: List[dict]) -> int:
-        """Upsert every thread and drop the ones this account deleted."""
         ids = [str(item["id"]) for item in sessions]
         with self._lock, self._connect() as conn:
             self._schema(conn)
@@ -1630,11 +1598,6 @@ def _bearer_token(authorization: str) -> str:
 
 
 def optional_account(authorization: str = Header(default="")) -> Optional[dict]:
-    """The signed-in account, or None for a guest.
-
-    A token that is present but no longer valid is a 401: quietly treating it
-    as a guest would let a signed-out client read the shared guest history.
-    """
     token = _bearer_token(authorization)
     if not token:
         return None
@@ -1658,8 +1621,6 @@ def require_account(authorization: str = Header(default="")) -> dict:
 
 
 class HistorySession(BaseModel):
-    """One thread, as the app stores it. Anything extra is kept verbatim."""
-
     id: str = Field(min_length=1, max_length=120)
     title: str = ""
     updatedAt: int = 0
@@ -1679,7 +1640,6 @@ def _history_disabled() -> HTTPException:
 
 
 def _history_payload(req: HistoryRequest) -> List[dict]:
-    """Validate one save and return its threads as plain dicts."""
     if len(req.sessions) > HISTORY_MAX_SESSIONS:
         raise HTTPException(
             status_code=413, detail=f"At most {HISTORY_MAX_SESSIONS} threads per save"
@@ -1693,7 +1653,6 @@ def _history_payload(req: HistoryRequest) -> List[dict]:
 
 
 def _account_history(account: dict, sessions: Optional[List[dict]] = None) -> dict:
-    """Read this account's threads, or replace them when sessions is given."""
     if not ACCOUNTS.enabled:
         raise _history_disabled()
     try:
@@ -1716,11 +1675,6 @@ def get_history(
     account: Optional[dict] = Depends(optional_account),
     _: None = Depends(require_token),
 ):
-    """Every stored chat thread, newest first. 503 when no database is set.
-
-    Signed in, the list holds only that account's threads. A guest still gets
-    the shared list, so the app works before anyone creates an account.
-    """
     if account is not None:
         return _account_history(account)
     if not HISTORY.enabled:
@@ -1738,7 +1692,6 @@ def put_history(
     account: Optional[dict] = Depends(optional_account),
     _: None = Depends(require_token),
 ):
-    """Replace the stored threads with this list; the app saves its whole state."""
     sessions = _history_payload(req)
     if account is not None:
         return _account_history(account, sessions)
@@ -1753,7 +1706,7 @@ def put_history(
 
 
 # ----------------------------------------------------------------------------
-# 8d. Sign up, sign in, sign out
+# 8d. Auth
 # ----------------------------------------------------------------------------
 class AccountRequest(BaseModel):
     username: str = Field(min_length=3, max_length=32)
@@ -1772,7 +1725,6 @@ class AuthResponse(BaseModel):
 
 @app.post("/auth/signup", response_model=AuthResponse, status_code=201)
 def signup(req: AccountRequest):
-    """Create one account, then sign it in. The user ID is unique, ignoring case."""
     if not ACCOUNTS.enabled:
         raise _history_disabled()
     username = (req.username or "").strip()
@@ -1797,7 +1749,6 @@ def signup(req: AccountRequest):
 
 @app.post("/auth/login", response_model=AuthResponse)
 def login(req: AccountRequest):
-    """Sign in with a user ID and password; the reply carries a bearer token."""
     if not ACCOUNTS.enabled:
         raise _history_disabled()
     username = (req.username or "").strip()
@@ -1823,7 +1774,6 @@ def login(req: AccountRequest):
 
 @app.get("/auth/me", response_model=AccountInfo)
 def whoami(account: dict = Depends(require_account)):
-    """Which account the bearer token belongs to."""
     return account
 
 
@@ -1832,7 +1782,6 @@ def logout(
     account: dict = Depends(require_account),
     authorization: str = Header(default=""),
 ):
-    """Revoke this token. Other devices stay signed in."""
     try:
         ACCOUNTS.revoke_token(_bearer_token(authorization))
     except Exception as exc:
@@ -1842,7 +1791,7 @@ def logout(
 
 
 # ----------------------------------------------------------------------------
-# 8c. Other Neon services, server-side only
+# 8c. Other services
 # ----------------------------------------------------------------------------
 class StorageUpload(BaseModel):
     name: str = Field(min_length=1, max_length=200)
@@ -1861,15 +1810,13 @@ def _service_missing(what: str) -> HTTPException:
 
 
 def _safe_key(name: str) -> str:
-    """A storage key that cannot climb out of the bucket or look absolute."""
     keep = re.sub(r"[^A-Za-z0-9._/-]+", "-", name or "").strip()
-    keep = keep.lstrip("./").strip("/")   # no ../, no leading slash
+    keep = keep.lstrip("./").strip("/")
     return keep[:200] or "file"
 
 
 @app.get("/services")
 def services():
-    """Which Neon services this process can use. URLs only, never credentials."""
     return {
         "postgres": {"ready": bool(DATABASE_URL)},
         "accounts": {"ready": ACCOUNTS.enabled},
@@ -1883,7 +1830,6 @@ def services():
 
 @app.post("/storage/upload")
 def storage_upload(req: StorageUpload, _: None = Depends(require_token)):
-    """Put one attachment into the branch's object-storage bucket."""
     if not STORAGE_READY:
         raise _service_missing("Object storage")
     try:
@@ -1952,7 +1898,6 @@ def storage_file(key: str, _: None = Depends(require_token)):
 
 @app.post("/functions/{slug}")
 def call_function(slug: str, _: None = Depends(require_token)):
-    """Call a deployed Neon Function through the backend, so the browser has no CORS issue."""
     url = function_url(slug)
     if not url:
         raise _service_missing("Neon Functions")
@@ -1977,7 +1922,6 @@ def _gateway_headers() -> dict:
 
 
 def _first_gateway_model() -> str:
-    """The account's first available model; the gateway needs an explicit id."""
     request = urllib.request.Request(f"{AI_GATEWAY_URL}/v1/models", headers=_gateway_headers())
     with urllib.request.urlopen(request, timeout=30) as resp:
         listing = json.loads(resp.read().decode("utf-8"))
@@ -1989,7 +1933,6 @@ def _first_gateway_model() -> str:
 
 @app.post("/ai/generate")
 def ai_generate(req: AiRequest, _: None = Depends(require_token)):
-    """One OpenAI-compatible call through the Neon AI Gateway."""
     if not AI_GATEWAY_READY:
         raise _service_missing("AI Gateway")
     model = req.model
@@ -2022,14 +1965,14 @@ def ai_generate(req: AiRequest, _: None = Depends(require_token)):
 
 
 # ----------------------------------------------------------------------------
-# 10. Startup (idempotent: safe to re-run the cell)
+# 10. Startup
 # ----------------------------------------------------------------------------
 _STATE = {"started": False}
 
 
 def _server_ready(port: int, timeout: int = 2) -> bool:
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=timeout):
+        with urllib.request.urlopen(f"[http://127.0.0.1](http://127.0.0.1):{port}/health", timeout=timeout):
             return True
     except Exception:
         return False
@@ -2057,8 +2000,8 @@ def main():
     while time.time() < deadline and not _server_ready(PORT):
         time.sleep(1)
 
-    if os.environ.get("TESSERACT_NO_TUNNEL") == "1" or sys.platform != "linux":
-        print(f"Local server up on http://127.0.0.1:{PORT} (no tunnel outside Colab).", flush=True)
+    if os.environ.get("TESSERACT_NO_TUNNEL") == "1" or sys.platform != "linux" or API_KEY:
+        print(f"Server listening on 0.0.0.0:{PORT}.", flush=True)
         return
 
     print(f"Local server up on port {PORT}. Opening tunnel...", flush=True)
