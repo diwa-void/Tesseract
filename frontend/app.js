@@ -246,6 +246,7 @@ const MP_MAX_SIDE = 2048;
 const MP_MAX_PIXELS = 2560 * 1600 * 2;
 const MP_STRIP_PIXELS = 1 << 18;
 const MP_RELAX_BUDGET = 1 << 21;
+const mpShapeCache = new Map();
 
 const MP_VERTEX = `#version 300 es
 layout(location = 0) in vec2 a_position;
@@ -1004,12 +1005,19 @@ function mountMetallicPaint(container, opts = {}) {
   draw();
 
   if (settings.imageSrc) {
-    mpState.pending = true;
-    mpDrawImageSource(settings.imageSrc)
+    // The depth solve depends on the image alone, so a remount (theme switch)
+    // reuses the finished shape instead of running it again.
+    const cached = mpShapeCache.get(settings.imageSrc);
+    if (cached) {
+      uploadShape(cached);
+    } else {
+      mpState.pending = true;
+      mpDrawImageSource(settings.imageSrc)
       .then(cnv => (mpState.alive && cnv ? mpProcessShape(cnv, () => mpState.alive) : null))
       .then(async shape => {
         if (!mpState.alive) return;
         if (shape && shape.bounds[2] >= shape.bounds[0]) {
+          mpShapeCache.set(settings.imageSrc, shape);
           uploadShape(shape);
         } else {
           const fallback = await mpProcessShape(createFallbackHypercubeCanvas(), () => mpState.alive);
@@ -1021,6 +1029,7 @@ function mountMetallicPaint(container, opts = {}) {
         const fallback = await mpProcessShape(createFallbackHypercubeCanvas(), () => mpState.alive);
         if (mpState.alive) uploadShape(fallback);
       });
+    }
   }
 
   const destroy = () => {
