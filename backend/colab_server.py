@@ -273,7 +273,7 @@ class ChatRequest(BaseModel):
     messages: List[ChatMessage]
     image_base64: Optional[str] = None
     image_name: Optional[str] = None
-    max_new_tokens: int = Field(default=384, ge=32, le=1024)
+    max_new_tokens: int = Field(default=4096, ge=32, le=8192)
     stream: bool = False
     search: Optional[bool] = None
 
@@ -782,7 +782,7 @@ class _ApiEngine:
         body = {
             "model": model_id,
             "messages": messages,
-            "max_tokens": max_new_tokens,
+            "max_tokens": max(max_new_tokens, 4096),
             "stream": True,
         }
         req = urllib.request.Request(
