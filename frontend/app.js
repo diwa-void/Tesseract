@@ -3169,6 +3169,10 @@ function bindEvents() {
     };
   }
   if ($("closeAuthModal")) $("closeAuthModal").onclick = () => $("authModal")?.classList.remove("open");
+  if ($(window, "tesseractUI")) window.tesseractUI.openAuthModal = () => {
+    $("authModal")?.classList.add("open");
+    return prepareAuthModal();
+  };
 
   if ($("authLoginForm")) $("authLoginForm").addEventListener("submit", e => submitLanding(e, false));
   if ($("authSignupForm")) $("authSignupForm").addEventListener("submit", e => submitLanding(e, true));
