@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Swatch debug</title>
+<style>
+body { font-family: Arial, sans-serif; }
+.swatch {
+  width: 64px; height: 64px; padding: 0;
+  border: 0; border-radius: 50%;
+  -webkit-appearance: none; appearance: none;
+  background-repeat: no-repeat;
+  box-shadow: 0 0 0 1px #999, 0 2px 6px rgba(0,0,0,0.4);
+}
+.swatch[data-accent="ocean"] { background-image: radial-gradient(circle at 34% 30%, #ced4ff 0%, #8e99ff 45%, #6d7bf0 100%); }
+.swatch[data-accent="ocean"]::before { content: "ocean"; display:block; color:#000; text-align:center; line-height:64px; font-size:11px; }
+.swatch.selected { box-shadow: 0 0 0 2px #fff, 0 0 0 3px #000; }
+</style></head><body>
+<h2>64px context — 'ocean'</h2>
+<button type="button" class="swatch" data-accent="ocean" aria-pressed="true" class="selected"></button>
+<p id="info"></p>
+<script>
+const el = document.querySelector('.swatch[data-accent="ocean"]');
+const st = getComputedStyle(el);
+document.getElementById('info').textContent =
+  'bg: ' + st.backgroundImage +
+  ' | width: ' + st.width + ' | height: ' + st.height +
+  ' | dpr: ' + window.devicePixelRatio +
+  ' | offsetParent: ' + (el.offsetParent ? 'present' : 'none');
+</script></body></html>
