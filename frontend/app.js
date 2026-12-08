@@ -92,6 +92,7 @@ const URL_KEY = "tesseract_ui_v3_tunnel";
 const TOKEN_KEY = "tesseract_ui_v3_token";
 const ACCENT_KEY = "tesseract_accent";
 const CLOUD_MIGRATION_KEY = MIGRATION_KEY;
+const HISTORY_SAVE_MS = 1200;   // the app writes on every turn; batch the database saves
 const ACCENTS = ["ice", "violet", "ember", "mint", "rose", "sand"];
 const IMAGE_EXTS = /\.(png|jpe?g|webp)$/i;
 const PDF_EXT = /\.pdf$/i;
@@ -1852,6 +1853,77 @@ function saveLocalSessions() {
       } catch {}
     }
   }
+  scheduleHistorySave();
+}
+
+let historyDatabase = false;   // the backend reported a database in /health
+let historyPulled = false;     // one pull per page load
+let historySaveTimer = 0;
+
+function historyBaseUrl() {
+  return normalizeTunnelUrl(appState.deployedTunnelUrl || $("tunnelUrl")?.value);
+}
+
+/** Newest copy of each thread wins, so a pull can never drop a local chat. */
+function mergeSessions(local, remote) {
+  const byId = new Map();
+  for (const sess of [...remote, ...local]) {
+    if (!sess || !sess.id) continue;
+    const prev = byId.get(sess.id);
+    if (!prev || (sess.updatedAt || 0) > (prev.updatedAt || 0)) byId.set(sess.id, sess);
+  }
+  return [...byId.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+}
+
+async function pushHistory() {
+  if (!historyDatabase) return;
+  const base = historyBaseUrl();
+  if (!base) return;
+  try {
+    const res = await fetchWithTimeout(`${base}/history`, 10000, {
+      method: "PUT",
+      headers: requestHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ sessions: appState.sessions })
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  } catch (err) {
+    // The browser copy stays authoritative while the database is unreachable.
+    console.warn("Database sync: save failed", err);
+  }
+}
+
+function scheduleHistorySave() {
+  if (!historyDatabase) return;
+  clearTimeout(historySaveTimer);
+  historySaveTimer = setTimeout(() => { pushHistory(); }, HISTORY_SAVE_MS);
+}
+
+async function pullHistory() {
+  if (!historyDatabase || historyPulled) return;
+  const base = historyBaseUrl();
+  if (!base) return;
+  historyPulled = true;
+  let remote = [];
+  try {
+    const res = await fetchWithTimeout(`${base}/history`, 8000, { headers: requestHeaders() });
+    if (res.status === 503) {
+      historyDatabase = false;
+      return;
+    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json().catch(() => ({}));
+    remote = Array.isArray(data.sessions) ? data.sessions : [];
+  } catch (err) {
+    console.warn("Database sync: load failed", err);
+    return;
+  }
+  const merged = mergeSessions(storedLocalSessions(), remote);
+  if (!merged.length) return;
+  appState.sessions = merged;
+  saveLocalSessions();   // also seeds an empty database with the local chats
+  if (!merged.some(s => s.id === appState.currentId)) appState.currentId = merged[0].id;
+  renderHistory();
+  renderMessages();
 }
 
 async function persistSession(session) {
@@ -2152,13 +2224,13 @@ async function prepareAuthModal() {
   }
 }
 
-function fetchWithTimeout(url, ms = 5000) {
+function fetchWithTimeout(url, ms = 5000, options = {}) {
   if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
-    return fetch(url, { signal: AbortSignal.timeout(ms) });
+    return fetch(url, { ...options, signal: AbortSignal.timeout(ms) });
   }
   const ctrl = new AbortController();
   const id = setTimeout(() => ctrl.abort(), ms);
-  return fetch(url, { signal: ctrl.signal }).finally(() => clearTimeout(id));
+  return fetch(url, { ...options, signal: ctrl.signal }).finally(() => clearTimeout(id));
 }
 
 function normalizeTunnelUrl(raw) {
@@ -2202,6 +2274,8 @@ async function checkBackendHealth(explicitUrl = "") {
       if ($("statusModel")) $("statusModel").textContent = short;
     }
     appState.tokenRequired = !!data.token_required;
+    historyDatabase = !!data.database;
+    if (historyDatabase) pullHistory().catch(err => console.warn("Database sync:", err));
     if (appState.tokenRequired && !getAccessToken()) {
       showNotice("This backend needs an access token — add it in the sidebar", 6000);
     }

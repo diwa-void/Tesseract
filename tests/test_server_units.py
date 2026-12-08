@@ -552,3 +552,154 @@ class EmbedTests(unittest.TestCase):
                 "/embed", json={"texts": ["hello"]}, headers={"X-TESSERACT-Token": "s3cret"}
             )
         self.assertEqual(allowed.status_code, 200)
+
+
+class _FakeHistory:
+    """Stand-in for the Postgres store: records what the routes hand it."""
+
+    def __init__(self, sessions=None, enabled=True, fail=False):
+        self.enabled = enabled
+        self.sessions = list(sessions or [])
+        self.saved = None
+        self.fail = fail
+
+    def list_sessions(self):
+        if self.fail:
+            raise OSError("connection refused")
+        return self.sessions
+
+    def replace_sessions(self, sessions):
+        if self.fail:
+            raise OSError("connection refused")
+        self.saved = sessions
+        self.sessions = sessions
+        return len(sessions)
+
+
+class HistoryTests(unittest.TestCase):
+    """GET/PUT /history against a stand-in store; no Postgres in unit tests."""
+
+    def setUp(self):
+        from fastapi.testclient import TestClient
+
+        self.client = TestClient(srv.app)
+
+    def _with(self, store):
+        return mock.patch.object(srv, "HISTORY", store)
+
+    def test_health_reports_whether_a_database_is_configured(self):
+        with self._with(_FakeHistory(enabled=False)):
+            self.assertFalse(self.client.get("/health").json()["database"])
+        with self._with(_FakeHistory(enabled=True)):
+            self.assertTrue(self.client.get("/health").json()["database"])
+
+    def test_without_a_database_the_routes_say_so(self):
+        with self._with(_FakeHistory(enabled=False)):
+            self.assertEqual(self.client.get("/history").status_code, 503)
+            body = self.client.put("/history", json={"sessions": []})
+        self.assertEqual(body.status_code, 503)
+        self.assertIn("TESSERACT_DATABASE_URL", body.json()["detail"])
+
+    def test_get_returns_the_stored_threads(self):
+        stored = [{"id": "b", "updatedAt": 2}, {"id": "a", "updatedAt": 1}]
+        with self._with(_FakeHistory(stored)):
+            body = self.client.get("/history").json()
+        self.assertEqual(body["sessions"], stored)
+        self.assertTrue(body["database"])
+
+    def test_put_passes_threads_through_without_reshaping(self):
+        sess = {
+            "id": "thread_1",
+            "title": "Water",
+            "updatedAt": 5,
+            "messages": [{"role": "user", "content": "hi"}],
+            "sources": [{"title": "page"}],
+        }
+        store = _FakeHistory()
+        with self._with(store):
+            res = self.client.put("/history", json={"sessions": [sess]})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["saved"], 1)
+        self.assertEqual(store.saved, [sess])   # unknown keys survive the round trip
+
+    def test_put_rejects_a_thread_without_an_id(self):
+        with self._with(_FakeHistory()):
+            res = self.client.put("/history", json={"sessions": [{"title": "no id"}]})
+        self.assertEqual(res.status_code, 422)
+
+    def test_put_rejects_too_many_threads(self):
+        sessions = [{"id": f"t{i}", "updatedAt": i} for i in range(srv.HISTORY_MAX_SESSIONS + 1)]
+        with self._with(_FakeHistory()):
+            res = self.client.put("/history", json={"sessions": sessions})
+        self.assertEqual(res.status_code, 413)
+
+    def test_put_rejects_a_save_over_the_size_limit(self):
+        big = "x" * (srv.HISTORY_MAX_BYTES // 2 + 1024)
+        sessions = [
+            {"id": "a", "updatedAt": 1, "messages": [{"content": big}]},
+            {"id": "b", "updatedAt": 2, "messages": [{"content": big}]},
+        ]
+        with self._with(_FakeHistory()):
+            res = self.client.put("/history", json={"sessions": sessions})
+        self.assertEqual(res.status_code, 413)
+
+    def test_a_dead_database_is_a_503_not_a_crash(self):
+        with self._with(_FakeHistory(fail=True)):
+            self.assertEqual(self.client.get("/history").status_code, 503)
+            self.assertEqual(self.client.put("/history", json={"sessions": []}).status_code, 503)
+
+    def test_the_access_token_gates_the_routes(self):
+        with mock.patch.object(srv, "TOKEN", "s3cret"), self._with(_FakeHistory()):
+            self.assertEqual(self.client.get("/history").status_code, 401)
+            self.assertEqual(self.client.put("/history", json={"sessions": []}).status_code, 401)
+            allowed = self.client.get("/history", headers={"X-TESSERACT-Token": "s3cret"})
+        self.assertEqual(allowed.status_code, 200)
+
+
+class HistoryStoreTests(unittest.TestCase):
+    """The Postgres store's own behaviour, with psycopg replaced by a recorder."""
+
+    class _Conn:
+        def __init__(self):
+            self.calls = []
+            self.rows = []
+
+        def execute(self, sql, params=None):
+            self.calls.append((" ".join(sql.split()), params))
+            return self
+
+        def fetchall(self):
+            return [(payload,) for payload in self.rows]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def test_a_store_without_a_url_is_disabled(self):
+        self.assertFalse(srv._HistoryStore("").enabled)
+        self.assertTrue(srv._HistoryStore("postgresql://x/y").enabled)
+
+    def test_replace_upserts_then_deletes_what_is_gone(self):
+        conn = self._Conn()
+        store = srv._HistoryStore("postgresql://x/y")
+        with mock.patch.object(store, "_connect", return_value=conn):
+            saved = store.replace_sessions(
+                [{"id": "a", "title": "One", "updatedAt": 11}, {"id": "b"}]
+            )
+        self.assertEqual(saved, 2)
+        sql = [call[0] for call in conn.calls]
+        self.assertIn("CREATE TABLE IF NOT EXISTS", sql[0])
+        inserts = [c for c in conn.calls if c[0].startswith("INSERT INTO")]
+        self.assertEqual([c[1][:3] for c in inserts], [("a", "One", 11), ("b", "", 0)])
+        self.assertIn("ON CONFLICT (id) DO UPDATE", inserts[0][0])
+        self.assertEqual(conn.calls[-1][1], (["a", "b"],))
+
+    def test_list_returns_payloads_in_query_order(self):
+        conn = self._Conn()
+        conn.rows = [{"id": "b"}, {"id": "a"}]
+        store = srv._HistoryStore("postgresql://x/y")
+        with mock.patch.object(store, "_connect", return_value=conn):
+            self.assertEqual(store.list_sessions(), conn.rows)
+        self.assertIn("ORDER BY updated_at DESC", conn.calls[-1][0])

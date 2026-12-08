@@ -26,6 +26,7 @@ Re-running the cell is safe: an existing server on the port is reused instead of
 | `TESSERACT_TOKEN` | *(empty)* | Requires `X-TESSERACT-Token` on `/chat`, `/search` and `/stop`. Paste the same value into the sidebar's **Access token** field. |
 | `TESSERACT_TEXT_MODEL` | `Qwen/Qwen2.5-3B-Instruct` | Text model for turns without an image. Set to `""` to answer everything with the vision model. |
 | `TESSERACT_EMBED_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Embeds document chunks and questions so attached files are searched by meaning. Set to `""` to rank them by keywords only. |
+| `TESSERACT_DATABASE_URL` | *(empty)* | Postgres connection string (`DATABASE_URL` also works). When set, chat threads are also stored in that database, so they survive a cleared browser and follow you to another device. |
 | `TESSERACT_FAKE_MODEL` | *(off)* | `1` skips the GPU and returns canned text, for UI work. |
 | `TESSERACT_SKIP_LOAD` | *(off)* | `1` starts the API without loading weights; used by the unit tests. |
 | `TESSERACT_NO_TUNNEL` | *(off)* | `1` skips the quick tunnel when you already expose the port yourself. |
@@ -38,6 +39,8 @@ Re-running the cell is safe: an existing server on the port is reused instead of
 | `GET /search?q=` | The web search the app would run, with ranked results. |
 | `POST /embed` | Unit vectors for up to 64 texts. The app uses it to index attached documents, and to embed each question. |
 | `POST /stop` | Cancels the answer currently generating. |
+| `GET /history` | Every stored chat thread, newest first. Needs `TESSERACT_DATABASE_URL`, otherwise `503`. |
+| `PUT /history` | Replaces the stored threads with the posted list — the app saves its whole state in one write. |
 
 `backend/clients/` holds a dependency-free client for the same API and a terminal chat built on it — see [Clients](#clients).
 
@@ -56,7 +59,7 @@ No build step, no framework, no bundler: the folder is served as-is, and every r
 | `vendor/` | pdf.js and mammoth, used **in the browser** to read PDF and DOCX attachments. Committed, so the site serves them itself; the CDN is only a fallback for a checkout missing the folder. |
 | `logo.png` | The brand mark, used as the icon, the sidebar brand and a CSS mask. |
 
-What stays on the machine: chats (localStorage plus IndexedDB for attachments and their vectors), the tunnel URL, the access token, the theme and the accent colour. Only chat text, image attachments and document chunks (sent once, to be embedded) reach the tunnel, and only chat text reaches Firebase when sync is on.
+What stays on the machine: chats (localStorage plus IndexedDB for attachments and their vectors), the tunnel URL, the access token, the theme and the accent colour. Only chat text, image attachments and document chunks (sent once, to be embedded) reach the tunnel, and only chat text reaches Firebase when sync is on. With `TESSERACT_DATABASE_URL` set and the backend Online, the same threads are written to your own Postgres database as well — see [Chat history in Postgres](#chat-history-in-postgres-optional).
 
 | Key | Holds |
 | --- | --- |
@@ -77,6 +80,24 @@ Chats stay in the browser unless you connect a Firebase project. The Spark plan 
 6. Reload the page, press **Sync**, paste the config and press **Connect Firebase**. No source edit is needed.
 7. Create an account in the same dialog. The first sign-in on a browser uploads the chats that only exist there, then keeps both sides in step.
 8. **Second device:** press **Save firebase-config.js** and put the downloaded file in `frontend/`, next to `index.html`. Every device that loads the page then finds the project by itself.
+
+## Chat history in Postgres (optional)
+
+Firebase needs an account and a Google project. If you would rather keep the threads in a database you own, give the backend a Postgres connection string instead; it creates the table on the first save.
+
+1. Create a free database at [Neon](https://neon.tech) (Supabase, Aiven or any Postgres works the same way) and copy its connection string: `postgresql://user:password@host/dbname?sslmode=require`.
+2. In Colab, set it before the cell runs the server:
+
+   ```python
+   import os
+   os.environ["TESSERACT_DATABASE_URL"] = "postgresql://…"
+   ```
+
+   Then paste the whole of `colab_server.py` into the next cell as usual. It installs `psycopg[binary]` because a database is configured.
+3. Run the cell and reload the app. `GET /health` reports `"database": true`; if it says `false`, the variable was not set in the kernel that started the server.
+4. The app pulls `/history` once per page load, merges it with the browser copy (the newest version of each thread wins) and writes back a second after each change. Deleting a chat deletes it from the database, because a save replaces the whole list.
+
+The table is `chat_sessions (id, title, updated_at, payload jsonb)`. `payload` is the thread exactly as the browser stores it, so the schema does not change when the UI does. Threads belong to the database, not to a person: anyone who can reach the tunnel reads the same history, so keep `TESSERACT_TOKEN` set when the tunnel is public.
 
 The config is resolved in this order: pasted in this browser, `firebase-config.js`, then the `FIREBASE_CONFIG` constant in `app.js`.
 
@@ -175,6 +196,7 @@ Neither suite needs a GPU, a model, a browser or a Firebase project. The Python 
 | `401` on every request | `TESSERACT_TOKEN` is set in Colab but the sidebar's **Access token** is empty or different. |
 | Answers take minutes | The runtime is on CPU, not GPU. Check `"cuda": true` in `/health`. |
 | "Firestore is blocking this account" | The rules in step 5 were not published. |
+| `/history` returns `503` | `TESSERACT_DATABASE_URL` is not set, or Postgres refused the connection (`sslmode=require` is usually needed). |
 | Sign-in rejected on a hosted copy | The domain is missing from **Authentication → Authorized domains**. |
 | Photos ignored | The model answered a text-only turn; send the photo with the question in the same message. |
 

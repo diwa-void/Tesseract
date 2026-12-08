@@ -75,6 +75,16 @@ def _dependency_plan() -> list:
 
 _installs = _dependency_plan()
 _NEEDS_DEPS = os.environ.get("TESSERACT_SKIP_LOAD") != "1" and os.environ.get("TESSERACT_FAKE_MODEL") != "1"
+
+# The Postgres driver is only installed when a database is actually configured.
+_DB_URL_ENV = (
+    os.environ.get("TESSERACT_DATABASE_URL", "").strip()
+    or os.environ.get("DATABASE_URL", "").strip()
+)
+if _DB_URL_ENV and os.environ.get("TESSERACT_SKIP_LOAD") != "1":
+    if importlib.util.find_spec("psycopg") is None:
+        print("Installing packages: psycopg[binary]", flush=True)
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "psycopg[binary]"], check=True)
 if _installs and _NEEDS_DEPS:
     print("Installing packages:", " ".join(_installs), flush=True)
     subprocess.run([sys.executable, "-m", "pip", "install", "-q", *_installs], check=True)
@@ -107,7 +117,7 @@ import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 # ----------------------------------------------------------------------------
 # 3. Config
@@ -131,6 +141,18 @@ EMBED_MODEL_ID = os.environ.get(
 EMBED_MAX_TEXTS = 64           # per request (the frontend sends 48)
 EMBED_MAX_CHARS = 4000         # per text
 EMBED_MAX_TOTAL = 64000        # per request, roughly one batch of chunks
+
+# Chat history in Postgres, optional. When a connection string is set the app
+# keeps its threads in the database as well as in the browser, so a cleared
+# cache or a second device still finds them. Unset: browser storage only.
+DATABASE_URL = (
+    os.environ.get("TESSERACT_DATABASE_URL", "").strip()
+    or os.environ.get("DATABASE_URL", "").strip()
+)
+HISTORY_TABLE = "chat_sessions"
+HISTORY_MAX_SESSIONS = 200             # one save is a full rewrite of the list
+HISTORY_MAX_BYTES = 4 * 1024 * 1024    # per save request, after JSON encoding
+HISTORY_TIMEOUT_SEC = 10               # connect timeout; Colab networks are slow
 
 SYSTEM_PROMPT = (
     "You are TESSERACT, a helpful, accurate assistant. "
@@ -995,6 +1017,7 @@ def health():
         "cuda": cuda,
         "search": [name for name, _ in SEARCH_PROVIDERS],
         "embeddings": getattr(EMBEDDER, "name", ""),
+        "database": HISTORY.enabled,
         "token_required": bool(TOKEN),
         "streaming": True,
     }
@@ -1178,6 +1201,138 @@ def _run_tunnel(port: int):
                 TUNNEL_URL = match.group(0)
                 _tunnel_ready.set()
     print("Tunnel closed. Re-run the cell to open a new one.", flush=True)
+
+
+# ----------------------------------------------------------------------------
+# 8b. Chat history in Postgres (optional)
+# ----------------------------------------------------------------------------
+class _HistoryStore:
+    """Chat threads kept in Postgres, one row per session.
+
+    The row holds the session exactly as the app builds it, so a restore is a
+    JSON round trip and a change to the session shape in the UI never needs a
+    schema migration. Connections are opened per call: a Colab runtime sleeps
+    and drops sockets, and a pooled dead connection would fail the next save.
+    """
+
+    def __init__(self, url: str):
+        self.url = url
+        self._lock = threading.Lock()   # one connection at a time, never shared
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.url)
+
+    def _connect(self):
+        import psycopg  # imported lazily: not needed when no database is set
+
+        return psycopg.connect(self.url, connect_timeout=HISTORY_TIMEOUT_SEC)
+
+    def _schema(self, conn) -> None:
+        conn.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS {HISTORY_TABLE} (
+                id         text PRIMARY KEY,
+                title      text   NOT NULL DEFAULT '',
+                updated_at bigint NOT NULL DEFAULT 0,
+                payload    jsonb  NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            f"CREATE INDEX IF NOT EXISTS {HISTORY_TABLE}_updated_idx"
+            f" ON {HISTORY_TABLE} (updated_at DESC)"
+        )
+
+    def list_sessions(self) -> List[dict]:
+        with self._lock, self._connect() as conn:
+            self._schema(conn)
+            rows = conn.execute(
+                f"SELECT payload FROM {HISTORY_TABLE} ORDER BY updated_at DESC"
+            ).fetchall()
+        return [row[0] for row in rows]
+
+    def replace_sessions(self, sessions: List[dict]) -> int:
+        """Upsert every session and drop the ones no longer in the list."""
+        ids = [str(item["id"]) for item in sessions]
+        with self._lock, self._connect() as conn:
+            self._schema(conn)
+            for item in sessions:
+                conn.execute(
+                    f"INSERT INTO {HISTORY_TABLE} (id, title, updated_at, payload)"
+                    " VALUES (%s, %s, %s, %s::jsonb)"
+                    " ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title,"
+                    " updated_at = EXCLUDED.updated_at, payload = EXCLUDED.payload",
+                    (
+                        str(item["id"]),
+                        str(item.get("title") or ""),
+                        int(item.get("updatedAt") or 0),
+                        json.dumps(item),
+                    ),
+                )
+            # Deleting a thread in the app means it is absent from the list.
+            conn.execute(
+                f"DELETE FROM {HISTORY_TABLE} WHERE NOT (id = ANY(%s))", (ids,)
+            )
+        return len(sessions)
+
+
+HISTORY = _HistoryStore(DATABASE_URL)
+
+
+class HistorySession(BaseModel):
+    """One thread, as the app stores it. Anything extra is kept verbatim."""
+
+    id: str = Field(min_length=1, max_length=120)
+    title: str = ""
+    updatedAt: int = 0
+    messages: List[dict] = Field(default_factory=list)
+    model_config = ConfigDict(extra="allow")
+
+
+class HistoryRequest(BaseModel):
+    sessions: List[HistorySession] = Field(default_factory=list)
+
+
+def _history_disabled() -> HTTPException:
+    return HTTPException(
+        status_code=503,
+        detail="No database configured. Set TESSERACT_DATABASE_URL before running the cell.",
+    )
+
+
+@app.get("/history")
+def get_history(_: None = Depends(require_token)):
+    """Every stored chat thread, newest first. 503 when no database is set."""
+    if not HISTORY.enabled:
+        raise _history_disabled()
+    try:
+        return {"database": True, "sessions": HISTORY.list_sessions()}
+    except Exception as exc:
+        print(f"History read failed: {type(exc).__name__}: {exc}", flush=True)
+        raise HTTPException(status_code=503, detail=f"Database unavailable ({type(exc).__name__})")
+
+
+@app.put("/history")
+def put_history(req: HistoryRequest, _: None = Depends(require_token)):
+    """Replace the stored threads with this list; the app saves its whole state."""
+    if not HISTORY.enabled:
+        raise _history_disabled()
+    if len(req.sessions) > HISTORY_MAX_SESSIONS:
+        raise HTTPException(
+            status_code=413, detail=f"At most {HISTORY_MAX_SESSIONS} threads per save"
+        )
+    sessions = [item.model_dump() for item in req.sessions]
+    if len(json.dumps(sessions).encode("utf-8")) > HISTORY_MAX_BYTES:
+        raise HTTPException(
+            status_code=413, detail=f"History over {HISTORY_MAX_BYTES // 1024} KB"
+        )
+    try:
+        saved = HISTORY.replace_sessions(sessions)
+    except Exception as exc:
+        print(f"History write failed: {type(exc).__name__}: {exc}", flush=True)
+        raise HTTPException(status_code=503, detail=f"Database unavailable ({type(exc).__name__})")
+    return {"database": True, "saved": saved}
 
 
 # ----------------------------------------------------------------------------
