@@ -58,6 +58,7 @@
       <a href="#attachments">Attachments</a>
       <a href="#dictation">Dictation</a>
       <a href="#themes">Themes</a>
+      <a href="#accounts">Accounts</a>
       <a href="#cloud-sync">Cloud sync</a>
       <a href="#troubleshooting">Troubleshooting</a>
       <a href="#privacy">Privacy</a>
@@ -190,6 +191,17 @@
         <p>The theme applies to the whole app, including this guide, and switches before the page paints so there is no white flash.</p>
       </section>
 
+      <section class="doc-section" id="accounts">
+        <h2>Accounts and the sign-in card</h2>
+        <p>The first time you open TESSERACT in a browser, a sign-in card appears. Sign in, create an account, or press <strong>Continue as a guest</strong>. The card is shown only that once: later visits open straight into the chat.</p>
+        <ul>
+          <li>Press <strong>Sign in</strong> in the sidebar to open the card again at any time.</li>
+          <li>Accounts (a user ID and a password of 8+ characters) need a backend with a database configured. Without a backend the card tells you to continue as a guest and add your tunnel URL first.</li>
+          <li><strong>Logout</strong> returns you to guest mode; it does not reopen the card.</li>
+          <li>If a saved session expires, the app says so and you press <strong>Sign in</strong> again.</li>
+        </ul>
+      </section>
+
       <section class="doc-section" id="cloud-sync">
         <h2>Cloud sync</h2>
         <p>Chats live in this browser unless you connect a Firebase project. Sync is optional, needs no payment method, and puts the same chats on every device you sign in from.</p>
@@ -269,7 +281,7 @@
           <li>Chats, the tunnel address, the token and your theme live in this browser's local storage. Clearing site data removes them.</li>
           <li>Messages go only to the tunnel you configured. There is no TESSERACT server in between.</li>
           <li>Files are read in the browser; only the text excerpts you send reach the model.</li>
-          <li>Cloud sync is optional and off unless you configure Firebase and sign in.</li>
+          <li>Cloud sync is optional and off unless you configure Firebase and sign in. A backend account, if you create one, is stored by your own backend's database, with the password hashed.</li>
         </ul>
         <p>The full detail is in the <a href="./privacy.html">Privacy Policy</a>, and the ground rules are in the <a href="./terms.html">Terms</a>.</p>
       </section>

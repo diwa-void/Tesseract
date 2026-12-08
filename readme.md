@@ -104,7 +104,7 @@ Firebase needs an account and a Google project. If you would rather keep the thr
 
 ## Accounts (user ID and password)
 
-Signing in is optional. The app opens on a landing card: sign in, switch it to **Sign up** to create an account, or choose **Continue as a guest**. Without an account the app keeps chats in this browser and, when a database is set, in the shared guest list. An account gives each person their own history: pick a user ID (3-32 letters, numbers, `.`, `-` or `_`) and a password of 8+ characters, and every thread saved from then on belongs to that account. Logging out returns to the landing card.
+Signing in is optional. The sign-in landing card opens **once**, the first time the app is opened in a browser (a `tesseract_landing_seen_v1` flag in localStorage remembers it); on every later visit the app opens straight into the chat. On the card, sign in, switch it to **Sign up** to create an account, or choose **Continue as a guest**. **Sign in** in the sidebar opens the card again whenever you want it. Without an account the app keeps chats in this browser and, when a database is set, in the shared guest list. An account gives each person their own history: pick a user ID (3-32 letters, numbers, `.`, `-` or `_`) and a password of 8+ characters, and every thread saved from then on belongs to that account. Logging out returns to guest mode without reopening the card.
 
 - Passwords are hashed with PBKDF2-HMAC-SHA256 and a per-account salt (`240000` rounds); the plain password is never written, logged or returned.
 - Signing in returns a random bearer token. Only its SHA-256 hash is stored, it expires after 30 days, and **Log out** revokes it — other devices stay signed in.
