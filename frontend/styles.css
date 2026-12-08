@@ -805,145 +805,93 @@ aside.sidebar.open {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: radial-gradient(circle at 50% 28%, rgba(143,156,255,0.20) 0%, rgba(143,156,255,0) 70%);
   border-radius: var(--r-lg);
-  box-shadow:
-    0 0 20px rgba(150,120,255,0.4),
-    0 0 42px rgba(112, 0, 255, 0.32),
-    0 8px 24px rgba(16, 0, 40, 0.4);
-  animation: hero-glow 6s ease-in-out infinite alternate;
-  will-change: box-shadow, opacity;
+  isolation: isolate;
 }
+
+/* Inner halo: the bright violet wash hugging the logo. */
 .hero-logo-wrap::before {
   content: "";
   position: absolute;
-  inset: -6px;
-  border-radius: calc(var(--r-lg) + 6px);
-  background: radial-gradient(circle at 50% 50%, rgba(150,120,255,0.45) 0%, rgba(150,120,255,0) 60%);
-  opacity: 0.78;
-  mix-blend-mode: screen;
+  inset: 6% 10%;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 50%,
+    rgba(160,135,255,0.55) 0%,
+    rgba(120, 90,255,0.26) 44%,
+    rgba(120, 90,255,0) 74%);
+  filter: blur(24px);
+  opacity: 0.5;
   pointer-events: none;
-  filter: blur(9px);
-  animation: hero-glow-fringe 9s ease-in-out infinite alternate;
-  animation-timing-function: ease-in-out;
+  z-index: -1;
+  animation: hero-halo 7s ease-in-out infinite alternate;
 }
+
+/* Outer bloom: the wide glow that spills past the logo. */
 .hero-logo-wrap::after {
   content: "";
   position: absolute;
-  inset: -14px;
-  border-radius: calc(var(--r-lg) + 14px);
-  background: radial-gradient(circle at 50% 50%, rgba(150,120,255,0.32) 0%, rgba(150,120,255,0) 58%);
-  opacity: 0.46;
-  mix-blend-mode: screen;
+  inset: -4% 0;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 52%,
+    rgba(120, 90,255,0.34) 0%,
+    rgba(120, 90,255,0.12) 46%,
+    rgba(120, 90,255,0) 70%);
+  filter: blur(38px);
+  opacity: 0.4;
   pointer-events: none;
-  filter: blur(22px);
-  animation: hero-glow-fringe-outer 18s ease-in-out infinite alternate;
-  transform-style: preserve-3d;
+  z-index: -2;
+  animation: hero-bloom 11s ease-in-out infinite alternate;
 }
-@keyframes hero-glow-fringe-outer {
-  0%, 100% { opacity: 0.2; transform: scale(0.96); }
-  50% { opacity: 0.46; transform: scale(1.06); }
-}
-.hero-logo-wrap::before, .hero-logo-wrap::after { will-change: transform, opacity; }
 
-.hero-screen::before {
-  content: "";
-  position: absolute;
-  left: 50%;
-  top: 35%;
-  transform: translate(-50%, -50%);
-  width: 72px;
-  height: 72px;
-  background: radial-gradient(circle, rgba(150,120,255,0.72) 0%, rgba(150,120,255,0) 70%);
-  filter: blur(26px);
-  mix-blend-mode: screen;
-  pointer-events: none;
-  animation: hero-spot 9s ease-in-out infinite alternate;
-  z-index: -1;
-  top: -2px;
-}
+/* Core hotspot that pulses right behind the mark. */
 .hero-glow-sun {
   position: absolute;
   left: 50%;
-  top: 30%;
+  top: 48%;
+  width: 62%;
+  height: 62%;
   transform: translate(-50%, -50%);
-  width: 110px;
-  height: 110px;
-  background: radial-gradient(circle, rgba(150,120,255,0.6) 0%, rgba(150,120,255,0) 72%);
-  filter: blur(48px);
-  mix-blend-mode: screen;
+  border-radius: 50%;
+  background: radial-gradient(circle,
+    rgba(170,145,255,0.5) 0%,
+    rgba(170,145,255,0) 70%);
+  filter: blur(22px);
+  opacity: 0.45;
   pointer-events: none;
-  animation: hero-sun 11s ease-in-out infinite alternate;
-}
-@keyframes hero-sun {
-  0%, 100% { opacity: 0.16; transform: translate(-50%, -50%) scale(0.88); }
-  50% { opacity: 0.94; transform: translate(-50%, -50%) scale(1.26); }
-}
-@keyframes hero-spot {
-  0%, 100% { opacity: 0.1; transform: translate(-50%, -50%) scale(0.88); }
-  50% { opacity: 0.94; transform: translate(-50%, -50%) scale(1.28); }
+  z-index: -1;
+  animation: hero-core 6s ease-in-out infinite alternate;
 }
 
-.hero-screen { position: relative; }
+@keyframes hero-halo {
+  0%, 100% { opacity: 0.32; transform: scale(0.94); }
+  50%      { opacity: 0.8;  transform: scale(1.06); }
+}
+@keyframes hero-bloom {
+  0%, 100% { opacity: 0.26; transform: scale(0.97); }
+  50%      { opacity: 0.62; transform: scale(1.05); }
+}
+@keyframes hero-core {
+  0%, 100% { opacity: 0.25; transform: translate(-50%, -50%) scale(0.9); }
+  50%      { opacity: 0.7;  transform: translate(-50%, -50%) scale(1.12); }
+}
 
-@keyframes hero-glow {
-  0%, 100% { box-shadow:
-    0 0 18px rgba(150,120,255,0.35),
-    0 0 36px rgba(112, 0, 255, 0.28),
-    0 8px 22px rgba(16, 0, 40, 0.35);
-  }
-  50% { box-shadow:
-    0 0 32px rgba(150,120,255,0.55),
-    0 0 60px rgba(112, 0, 255, 0.42),
-    0 10px 28px rgba(16, 0, 40, 0.5);
-  }
-}
-@keyframes hero-glow-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.94; }
-}
-@keyframes hero-glow-fringe {
-  0%, 100% {
-    transform: scale(0.9);
-    opacity: 0.3;
-    filter: blur(2px);
-  }
-  50% {
-    transform: scale(1.1);
-    opacity: 0.82;
-    filter: blur(0.25px);
-  }
-}
-.hero-logo-wrap::after {
-  content: "";
-  position: absolute;
-  inset: -12px;
-  border-radius: calc(var(--r-lg) + 12px);
-  background: radial-gradient(circle at 50% 50%, rgba(150,120,255,0.22) 0%, rgba(150,120,255,0) 60%);
-  opacity: 0.32;
-  mix-blend-mode: screen;
-  pointer-events: none;
-  filter: blur(16px);
-  animation: hero-glow-fringe-outer 14s ease-in-out infinite alternate;
-}
-@keyframes hero-glow-fringe-outer {
-  0%, 100% { opacity: 0.2; transform: scale(0.96); }
-  50% { opacity: 0.46; transform: scale(1.06); }
-}
 .metallic-paint { position: relative; width: 100%; height: 100%; }
-.metallic-paint-canvas { display: block; width: 100%; height: 100%; }
-.metallic-paint .fallback-logo {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  transform: translateY(-6px);
-}
+/* The poster image and the WebGL canvas share one box, so mounting the canvas
+   never shifts the mark. The poster stays until the paint has its first frame
+   (see .is-painted), so a browser without WebGL still shows the logo. */
+.metallic-paint .fallback-logo,
 .metallic-paint canvas {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
   height: 100%;
 }
+.metallic-paint .fallback-logo {
+  object-fit: contain;
+  transition: opacity 0.4s ease;
+}
+.metallic-paint.is-painted .fallback-logo { opacity: 0; }
 
 .hero-title {
   font-family: var(--serif);

@@ -803,6 +803,8 @@ function mountMetallicPaint(container, opts = {}) {
     e.preventDefault();
     mpState.alive = false;
     cancelAnimationFrame(mpState.raf);
+    // Nothing is painted any more: bring the poster back.
+    container.classList.remove("is-painted");
   };
   canvas.addEventListener("webglcontextlost", onContextLost, false);
 
@@ -897,6 +899,10 @@ function mountMetallicPaint(container, opts = {}) {
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.bindVertexArray(vao);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+    // The mark is fully drawn on the canvas, so the poster image can step
+    // aside; until then it is the only thing showing the logo.
+    if (mpState.reveal >= 0.99) container.classList.add("is-painted");
   };
 
   const wake = () => {
@@ -962,6 +968,7 @@ function mountMetallicPaint(container, opts = {}) {
       mpState.hasImage = true;
     } else {
       mpState.hasImage = false;
+      container.classList.remove("is-painted");
     }
     draw();
     wake();
@@ -3031,7 +3038,6 @@ function bindEvents() {
       mountHeroLogo();
     };
   });
-  window.__tesseract_forceRefreshHero = () => mountHeroLogo();
   document.querySelectorAll("[data-accent-choice]").forEach(btn => {
     btn.onclick = () => applyAccent(btn.dataset.accentChoice, { persist: true });
   });
