@@ -800,8 +800,9 @@ aside.sidebar.open {
 
 .hero-logo-wrap {
   position: relative;
-  width: min(300px, 70%);
-  height: min(170px, 22dvh);
+  width: 100%;
+  max-width: 720px;
+  height: clamp(160px, 26dvh, 500px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -847,9 +848,9 @@ aside.sidebar.open {
 .hero-glow-sun {
   position: absolute;
   left: 50%;
-  top: 48%;
-  width: 62%;
-  height: 62%;
+  top: 50%;
+  width: 52%;
+  height: 44%;
   transform: translate(-50%, -50%);
   border-radius: 50%;
   background: radial-gradient(circle,
@@ -1500,7 +1501,7 @@ aside.sidebar.open {
   }
   .suggestion-card__icon { margin: 0; grid-row: 1 / span 2; }
   .suggestion-card__title, .suggestion-card__desc { grid-column: 2; }
-  .hero-logo-wrap { height: min(110px, 15dvh); }
+  .hero-logo-wrap { height: clamp(130px, 22dvh, 240px); }
   .status-model { display: none; }
   .status-sep { display: none; }
   .msg-group.assistant { grid-template-columns: 22px minmax(0, 1fr); column-gap: 10px; }
