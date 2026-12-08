@@ -1943,7 +1943,7 @@ async function pullHistory() {
       historyPulled = true;
       renderAccountState();
       loadLocal();
-        setAccountError("Session expired — sign in again");
+      setAccountError("Session expired — sign in again");
       showLanding();
       return;
     }
@@ -3030,15 +3030,8 @@ function bindEvents() {
       applyTheme(btn.dataset.modeChoice, { persist: true });
       mountHeroLogo();
     };
-    const heroMount = document.getElementById('electricLogoMount');
-    if (heroMount) {
-      const canvas = heroMount.querySelector('canvas[data-hero-canvas]') || heroMount.querySelector('canvas.metallic-paint-canvas');
-      if (canvas) paintHeroElectric(canvas);
-    }
-
-    window.__tesseract_forceRefreshHero = () => mountHeroLogo();
-
   });
+  window.__tesseract_forceRefreshHero = () => mountHeroLogo();
   document.querySelectorAll("[data-accent-choice]").forEach(btn => {
     btn.onclick = () => applyAccent(btn.dataset.accentChoice, { persist: true });
   });

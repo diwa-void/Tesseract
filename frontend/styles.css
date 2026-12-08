@@ -598,8 +598,6 @@ aside.sidebar.open {
   background-image: radial-gradient(circle at 34% 30%, #7cd9db 45%, #37b3c2 100%);
 }
 
-/* Keep a scrollable row
-}
 .accent-swatch[data-accent="violet"] {
   --accent-swatch-shade: inset 0 1px 2px rgba(255, 255, 255, 0.35);
   background-image: radial-gradient(circle at 34% 30%, #ddd0ff 0%, #b394fa 45%, #7c3aed 100%);
@@ -790,13 +788,6 @@ aside.sidebar.open {
   flex-direction: column;
 }
 
-  color-scheme: dark;
-  --bg: #121315;
-  --paper: #1a1b1f;
-  --paper-edge: rgba(255, 255, 255, 0.1);
-  --serif: "Instrument Serif", Georgia, "Times New Roman", serif;
-
-
 .hero-screen {
   margin: auto 0;
   display: flex;
@@ -846,7 +837,8 @@ aside.sidebar.open {
   mix-blend-mode: screen;
   pointer-events: none;
   filter: blur(22px);
-  animation: hero-glow-fringe-outer 17s ease-in-out infinite alternate;
+  animation: hero-glow-fringe-outer 18s ease-in-out infinite alternate;
+  transform-style: preserve-3d;
 }
 @keyframes hero-glow-fringe-outer {
   0%, 100% { opacity: 0.2; transform: scale(0.96); }
@@ -862,13 +854,30 @@ aside.sidebar.open {
   transform: translate(-50%, -50%);
   width: 72px;
   height: 72px;
-  background: radial-gradient(circle, rgba(150,120,255,0.68) 0%, rgba(150,120,255,0) 70%);
-  filter: blur(24px);
+  background: radial-gradient(circle, rgba(150,120,255,0.72) 0%, rgba(150,120,255,0) 70%);
+  filter: blur(26px);
   mix-blend-mode: screen;
   pointer-events: none;
-  animation: hero-spot 7s ease-in-out infinite alternate;
+  animation: hero-spot 9s ease-in-out infinite alternate;
   z-index: -1;
   top: -2px;
+}
+.hero-glow-sun {
+  position: absolute;
+  left: 50%;
+  top: 30%;
+  transform: translate(-50%, -50%);
+  width: 110px;
+  height: 110px;
+  background: radial-gradient(circle, rgba(150,120,255,0.6) 0%, rgba(150,120,255,0) 72%);
+  filter: blur(48px);
+  mix-blend-mode: screen;
+  pointer-events: none;
+  animation: hero-sun 11s ease-in-out infinite alternate;
+}
+@keyframes hero-sun {
+  0%, 100% { opacity: 0.16; transform: translate(-50%, -50%) scale(0.88); }
+  50% { opacity: 0.94; transform: translate(-50%, -50%) scale(1.26); }
 }
 @keyframes hero-spot {
   0%, 100% { opacity: 0.1; transform: translate(-50%, -50%) scale(0.88); }
