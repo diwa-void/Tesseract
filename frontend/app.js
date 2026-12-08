@@ -96,7 +96,7 @@ const ACCOUNT_KEY = "tesseract_ui_v3_account";
 const ACCENT_KEY = "tesseract_accent";
 const CLOUD_MIGRATION_KEY = MIGRATION_KEY;
 const HISTORY_SAVE_MS = 1200;   // the app writes on every turn; batch the database saves
-const ACCENTS = ["ice", "violet", "ember", "mint", "rose", "sand"];
+const ACCENTS = ["ice", "ocean", "lavender", "olive", "gold", "cranberry", "black", "red", "teal", "charcoal"];
 const IMAGE_EXTS = /\.(png|jpe?g|webp)$/i;
 const PDF_EXT = /\.pdf$/i;
 
