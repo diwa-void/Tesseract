@@ -744,6 +744,9 @@ const mpProcessShape = async (source, live) => {
 function mountMetallicPaint(container, opts = {}) {
   if (!container) return () => {};
   container.classList.add("metallic-paint");
+  // A remount (theme switch) starts from the poster again, so the box is never
+  // empty while the new canvas is still processing the shape.
+  container.classList.remove("is-painted");
   const canvas = document.createElement("canvas");
   canvas.className = "metallic-paint-canvas";
   container.appendChild(canvas);
@@ -1950,8 +1953,9 @@ async function pullHistory() {
       historyPulled = true;
       renderAccountState();
       loadLocal();
-      setAccountError("Session expired — sign in again");
-      showLanding();
+      showNotice("Session expired — sign in again", 5000);
+      $("authModal")?.classList.add("open");
+      prepareAuthModal();
       return;
     }
     if (res.status === 503) {
@@ -2228,7 +2232,6 @@ async function signOutAccount() {
   renderAccountState();
   loadLocal();
   showNotice("Signed out — chats are back in guest mode", 4000);
-  hideLanding();
 }
 
 
@@ -2336,7 +2339,6 @@ async function applyAuthState(user) {
   appState.user = user;
   if (user) {
     renderAccountState();
-    hideLanding();
     $("authModal")?.classList.remove("open");
     setAuthError("");
     await writeProfile(user);
@@ -3094,20 +3096,11 @@ function bindEvents() {
         fbMod.signOut(auth).catch(err => showNotice(authErrorMessage(err)));
         return;
       }
-      showLanding();
+      $("authModal")?.classList.add("open");
+      await prepareAuthModal();
     };
   }
   if ($("closeAuthModal")) $("closeAuthModal").onclick = () => $("authModal")?.classList.remove("open");
-  if ($(window, "tesseractUI")) window.tesseractUI.openAuthModal = () => {
-    $("authModal")?.classList.add("open");
-    return prepareAuthModal();
-  };
-  if ($(window, "tesseractUI")) window.tesseractUI.openAuthModal = () => {
-    $("authModal")?.classList.add("open");
-    return prepareAuthModal();
-  };
-
-
 
   if ($("saveFirebaseConfigBtn")) {
     $("saveFirebaseConfigBtn").onclick = async () => {
@@ -3243,7 +3236,6 @@ function bindEvents() {
 
 const THEME_KEY = "tesseract_theme";
 let destroyLogo = null;
-let destroyLandingLogo = null;
 
 function currentTheme() {
   return document.documentElement.dataset.theme === "light" ? "light" : "dark";
@@ -3274,45 +3266,6 @@ function mountHeroLogo() {
   } catch (err) {
     console.warn("MetallicPaint skipped:", err);
   }
-}
-
-/** The hero's metallic logo, sized for the landing card's header.
-
-  Mounted once and then only paused or resumed: re-mounting on every sign-out
-  would build a new canvas each time (and make the mark pop in late while the
-  image is processed again). */
-function syncLandingLogo() {
-  const mount = $("landingLogoMount");
-  if (!mount) return;
-  if (!destroyLandingLogo) {
-    // The card keeps its dark Uiverse surface in either theme, so the logo
-    // keeps the light tint the hero uses on a dark background.
-    try {
-      destroyLandingLogo = mountMetallicPaint(mount, {
-        imageSrc: "./logo.png",
-        color: "#e5e7eb",
-        backgroundColor: "transparent",
-        lightMode: false,
-        density: 2.2,
-        softness: 0.12,
-        dispersion: 0.35,
-        distortion: 0.08,
-        edgeBend: 0.65,
-        angle: 70,
-        speed: 1.2,
-        scale: 0.95,
-        rotation: 0,
-        mouseTilt: 0.35,
-        // The card already animates in; no second reveal on the mark, so it is
-        // fully drawn the moment the card is on screen.
-        intro: false
-      });
-    } catch (err) {
-      console.warn("Landing logo skipped:", err);
-      return;
-    }
-  }
-  destroyLandingLogo?.setPaused?.(!!$("authLanding")?.hidden);
 }
 
 function applyTheme(theme, { persist = false } = {}) {
