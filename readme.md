@@ -116,7 +116,7 @@ The tables are `accounts (id, username, username_lower, password_hash, created_a
 
 ## Other Neon services (optional)
 
-`.env.local`, written by `neon deploy` and git-ignored, is read at startup when it exists, so the Colab cell and a local run share the same credentials. `GET /services` reports what is configured, as URLs and booleans only — every token stays server-side and never reaches the browser.
+`.env.local`, git-ignored, is read at startup when it exists, so the Colab cell and a local run share the same credentials. `GET /services` reports what is configured, as URLs and booleans only — every token stays server-side and never reaches the browser.
 
 | Route | Service | Reads |
 | --- | --- | --- |
@@ -128,7 +128,7 @@ The tables are `accounts (id, username, username_lower, password_hash, created_a
 | — | Neon Auth | `NEON_AUTH_BASE_URL`, `NEON_AUTH_JWKS_URL`, surfaced by `/services`; there is no sign-in UI yet |
 | — | Realtime | `NEON_REALTIME_URL`, `NEON_REALTIME_SECRET`; sealing a query needs the Node SDK, and this app has no Node server |
 
-`neon.ts` is the source of truth for what the branch runs; `neon deploy` (or `bun run deploy:neon`) re-applies it.
+Each route is switched on by the environment variables in that table — set them in Colab or in `.env.local`; nothing in the repository configures them.
 
 The table is `chat_sessions (id, title, updated_at, payload jsonb)`. `payload` is the thread exactly as the browser stores it, so the schema does not change when the UI does. Guest threads belong to the database, not to a person: anyone who can reach the tunnel reads the same guest history, so keep `TESSERACT_TOKEN` set when the tunnel is public. Signed-in accounts use their own `account_sessions` rows instead — see [Accounts](#accounts-user-id-and-password).
 
@@ -185,9 +185,6 @@ TESSERACT/
 │  ├─ test_server_units.py              backend helpers
 │  ├─ test_cloud_units.mjs              cloud-sync helpers
 │  └─ test_retrieval_units.mjs          document retrieval helpers
-├─ media/
-│  ├─ TESSERACT.mp4                     demo recording
-│  └─ screenshots/                      stills used for posts
 ├─ firestore.rules                      paste into the Firebase console
 ├─ vercel.json                          serves frontend/ on Vercel
 └─ README.md
