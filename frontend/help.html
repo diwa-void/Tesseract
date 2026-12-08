@@ -192,13 +192,15 @@
       </section>
 
       <section class="doc-section" id="accounts">
-        <h2>Accounts and the sign-in card</h2>
-        <p>The first time you open TESSERACT in a browser, a sign-in card appears. Sign in, create an account, or press <strong>Continue as a guest</strong>. The card is shown only that once: later visits open straight into the chat.</p>
+        <h2>Accounts (user ID and password)</h2>
+        <p>Signing in is optional. Press <strong>Sign in</strong> in the sidebar to open the <strong>Your account</strong> dialog, where a user ID and a password keep your chats under your own account.</p>
         <ul>
-          <li>Press <strong>Sign in</strong> in the sidebar to open the card again at any time.</li>
-          <li>Accounts (a user ID and a password of 8+ characters) need a backend with a database configured. Without a backend the card tells you to continue as a guest and add your tunnel URL first.</li>
-          <li><strong>Logout</strong> returns you to guest mode; it does not reopen the card.</li>
-          <li>If a saved session expires, the app says so and you press <strong>Sign in</strong> again.</li>
+          <li>Pick a user ID (3-32 letters, numbers, dots, dashes or underscores) and a password of 8+ characters, then press <strong>Sign in</strong> or <strong>Create an account</strong>.</li>
+          <li>Nothing to sign in with yet? Every visit works as a guest: chats stay in this browser.</li>
+          <li>Accounts need a backend with a database configured (<code>TESSERACT_DATABASE_URL</code>). Without one the dialog says account storage isn't set up; add your tunnel URL first.</li>
+          <li>Want Google-backed sync instead? Use the dialog's <strong>Cloud sync with Firebase instead</strong> link.</li>
+          <li><strong>Log out</strong> returns you to guest mode.</li>
+          <li>If a saved session expires, the app says so and the dialog opens again for a fresh sign-in.</li>
         </ul>
       </section>
 
@@ -210,12 +212,12 @@
           <li>Add a <strong>Web app</strong> (<code>&lt;/&gt;</code>) and copy the <code>firebaseConfig</code> object it shows.</li>
           <li>Under <strong>Authentication → Sign-in method</strong>, enable <strong>Email/Password</strong>.</li>
           <li>Under <strong>Firestore Database</strong>, create a database in native mode, then paste <code>firestore.rules</code> into the <strong>Rules</strong> tab and press <strong>Publish</strong>. The default rules deny everything, which the app reports as <em>"Firestore is blocking this account"</em>.</li>
-          <li>Back in TESSERACT, press <strong>Sync</strong> in the sidebar, paste the config and press <strong>Connect Firebase</strong>, then create your account.</li>
+          <li>Back in TESSERACT, press <strong>Sign in</strong> in the sidebar, choose <strong>Cloud sync with Firebase instead</strong>, paste the config and press <strong>Connect Firebase</strong>, then create your account.</li>
         </ol>
         <div class="facts">
           <div class="fact"><div class="fact__label">Account</div><div class="fact__value">Kept at <code>users/{uid}</code>: email, verification, first and last sign-in. Never a password.</div></div>
           <div class="fact"><div class="fact__label">Chats</div><div class="fact__value">One document per chat at <code>users/{uid}/threads/{threadId}</code>, readable only by that account.</div></div>
-          <div class="fact"><div class="fact__label">Stays local</div><div class="fact__value">Attachments, the tunnel address, the access token and the theme never sync.</div></div>
+          <div class="fact"><div class="fact__label">Stays local</div><div class="fact__value">Attachments, the tunnel address and the theme never sync.</div></div>
         </div>
         <h3>A second device</h3>
         <p>Pasting the config again on every computer is avoidable: press <strong>Save firebase-config.js</strong> in the Sync dialog and put the downloaded file next to <code>index.html</code>. Each device that loads the page finds the project on its own and only asks you to sign in.</p>
@@ -278,7 +280,7 @@
       <section class="doc-section" id="privacy">
         <h2>Privacy, briefly</h2>
         <ul>
-          <li>Chats, the tunnel address, the token and your theme live in this browser's local storage. Clearing site data removes them.</li>
+          <li>Chats, the tunnel address, the account token while you are signed in, and your theme live in this browser's local storage. Clearing site data removes them.</li>
           <li>Messages go only to the tunnel you configured. There is no TESSERACT server in between.</li>
           <li>Files are read in the browser; only the text excerpts you send reach the model.</li>
           <li>Cloud sync is optional and off unless you configure Firebase and sign in. A backend account, if you create one, is stored by your own backend's database, with the password hashed.</li>

@@ -39,7 +39,7 @@
       <ul>
         <li>Chat history (messages, chat titles, attached file names, and the sources shown under replies) in local storage.</li>
         <li>Text taken from documents you attach, split into short pieces, and the numeric vectors used to search those pieces, in your browser's IndexedDB. It is kept per chat and deleted when you delete that chat. It is not included in cloud sync.</li>
-        <li>The backend tunnel URL entered in the sidebar, your light or dark theme choice, and a flag recording that the first-visit sign-in card has been shown so it does not open again.</li>
+        <li>The backend tunnel URL entered in the sidebar, your light or dark theme choice and your accent colour.</li>
         <li>If you sign in to a backend account, the session token it returns.</li>
       </ul>
       <p>You can remove individual chats with the &times; button in the sidebar or clear all browser site data to wipe everything locally.</p>
@@ -63,7 +63,7 @@
       <p>Signing in is optional. When configured and used, Firebase Authentication and Firestore store your sign-in session and synced threads (messages and titles) under your account. The Firebase scripts are loaded from Google's servers only when sync is configured. Signing out stops syncing, and deleting a thread while signed in removes it from cloud storage as well.</p>
 
       <h2>5. Backend accounts</h2>
-      <p>If the backend you connect to has a database, the sign-in card can create an account there with a user ID and password. The password is sent to that backend only, which stores a salted hash of it, and the backend keeps your chats under that account. This account is held by whoever runs the backend, not by this site, and it is separate from Firebase cloud sync.</p>
+      <p>If the backend you connect to has a database, the <strong>Your account</strong> dialog can create an account there with a user ID and password. The password is sent to that backend only, which stores a salted hash of it, and the backend keeps your chats under that account. This account is held by whoever runs the backend, not by this site, and it is separate from Firebase cloud sync.</p>
 
       <h2>6. Voice dictation</h2>
       <p>Voice input uses your browser's speech recognition API after permission is granted. Depending on your browser, the audio may be processed by the browser vendor's speech service. TESSERACT inserts the recognized text into the composer and does not store raw audio.</p>

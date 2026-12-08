@@ -13,7 +13,7 @@ Models: `HuggingFaceTB/SmolVLM2-2.2B-Instruct` for photos and images, `Qwen/Qwen
 
 1. **Backend.** Open [Colab](https://colab.research.google.com), pick **Runtime → Change runtime type → T4 GPU**, paste the whole of [`backend/colab_server.py`](./backend/colab_server.py) into one cell and run it. The first run downloads several GB of weights.
 2. **Tunnel URL.** Wait for the banner line `TESSERACT TUNNEL URL:` and copy the `https://….trycloudflare.com` address under it.
-3. **Frontend.** Serve the frontend folder — `python -m http.server 8080 --directory frontend` — open <http://localhost:8080>, paste the URL into **Colab tunnel URL** in the sidebar and press **Connect**. The status dot turns green and `/health` is shown.
+3. **Frontend.** Serve the frontend folder — `python -m http.server 8080 --directory frontend` — open <http://localhost:8080>, paste the URL into **Tunnel URL** in the sidebar and press **Connect**. The status dot turns green and `/health` is shown.
 
 Re-running the cell is safe: an existing server on the port is reused instead of loading a second copy of the model. The tunnel URL changes every time Colab starts a fresh runtime, so re-paste it when it does (or use `TESSERACT_NO_TUNNEL=1` behind your own tunnel).
 
@@ -23,7 +23,7 @@ Re-running the cell is safe: an existing server on the port is reused instead of
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `TESSERACT_TOKEN` | *(empty)* | Requires `X-TESSERACT-Token` on `/chat`, `/search` and `/stop`. Paste the same value into the sidebar's **Access token** field. |
+| `TESSERACT_TOKEN` | *(empty)* | Requires `X-TESSERACT-Token` on `/chat`, `/search` and `/stop`. The web app never sends that header — it identifies itself with an account bearer token instead — so leave this empty unless you call the API yourself, as `backend/clients/` does. |
 | `TESSERACT_TEXT_MODEL` | `Qwen/Qwen2.5-3B-Instruct` | Text model for turns without an image. Set to `""` to answer everything with the vision model. |
 | `TESSERACT_EMBED_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Embeds document chunks and questions so attached files are searched by meaning. Set to `""` to rank them by keywords only. |
 | `TESSERACT_DATABASE_URL` | *(empty)* | Postgres connection string (`DATABASE_URL` also works). When set, chat threads are also stored in that database, so they survive a cleared browser and follow you to another device. |
@@ -63,11 +63,11 @@ No build step, no framework, no bundler: the folder is served as-is, and every r
 | `vendor/` | pdf.js and mammoth, used **in the browser** to read PDF and DOCX attachments. Committed, so the site serves them itself; the CDN is only a fallback for a checkout missing the folder. |
 | `logo.png` | The brand mark, used as the icon, the sidebar brand and a CSS mask. |
 
-What stays on the machine: chats (localStorage plus IndexedDB for attachments and their vectors), the tunnel URL, the access token, the theme and the accent colour. Only chat text, image attachments and document chunks (sent once, to be embedded) reach the tunnel, and only chat text reaches Firebase when sync is on. With `TESSERACT_DATABASE_URL` set and the backend Online, the same threads are written to your own Postgres database as well — see [Chat history in Postgres](#chat-history-in-postgres-optional).
+What stays on the machine: chats (localStorage plus IndexedDB for attachments and their vectors), the tunnel URL, the account token, the theme and the accent colour. Only chat text, image attachments and document chunks (sent once, to be embedded) reach the tunnel, and only chat text reaches Firebase when sync is on. With `TESSERACT_DATABASE_URL` set and the backend Online, the same threads are written to your own Postgres database as well — see [Chat history in Postgres](#chat-history-in-postgres-optional).
 
 | Key | Holds |
 | --- | --- |
-| `tesseract_ui_v3_tunnel` / `tesseract_ui_v3_token` / `tesseract_ui_v3_sessions` | Tunnel URL, access token, guest chat list. |
+| `tesseract_ui_v3_tunnel` / `tesseract_ui_v3_sessions` | Tunnel URL, guest chat list. |
 | `tesseract_ui_v3_account` / `tesseract_ui_v3_sessions:<account id>` | The signed-in account and its session token, and that account's own chat list. |
 | `tesseract_theme` / `tesseract_accent` | Dark or light, and one of six accents: ice, violet, ember, mint, rose, sand. |
 | `tesseract_firebase_config_v1` / `tesseract_cloud_migrated_v1` | Pasted Firebase config, and whether this browser has already uploaded its chats. |
@@ -82,7 +82,7 @@ Chats stay in the browser unless you connect a Firebase project. The Spark plan 
 3. **Build → Authentication → Sign-in method → Email/Password → Enable.**
 4. **Build → Firestore Database → Create database**, Native mode.
 5. **Firestore → Rules**: paste [`firestore.rules`](./firestore.rules) and press **Publish**. The default rules deny every read and write, which the app reports as "Firestore is blocking this account".
-6. Reload the page, press **Sync**, paste the config and press **Connect Firebase**. No source edit is needed.
+6. Reload the page, press **Sign in** in the sidebar, choose **Cloud sync with Firebase instead**, paste the config and press **Connect Firebase**. No source edit is needed.
 7. Create an account in the same dialog. The first sign-in on a browser uploads the chats that only exist there, then keeps both sides in step.
 8. **Second device:** press **Save firebase-config.js** and put the downloaded file in `frontend/`, next to `index.html`. Every device that loads the page then finds the project by itself.
 
@@ -104,7 +104,7 @@ Firebase needs an account and a Google project. If you would rather keep the thr
 
 ## Accounts (user ID and password)
 
-Signing in is optional. The sign-in landing card opens **once**, the first time the app is opened in a browser (a `tesseract_landing_seen_v1` flag in localStorage remembers it); on every later visit the app opens straight into the chat. On the card, sign in, switch it to **Sign up** to create an account, or choose **Continue as a guest**. **Sign in** in the sidebar opens the card again whenever you want it. Without an account the app keeps chats in this browser and, when a database is set, in the shared guest list. An account gives each person their own history: pick a user ID (3-32 letters, numbers, `.`, `-` or `_`) and a password of 8+ characters, and every thread saved from then on belongs to that account. Logging out returns to guest mode without reopening the card.
+Signing in is optional. **Sign in** in the sidebar opens the **Your account** dialog: pick a user ID (3-32 letters, numbers, `.`, `-` or `_`) and a password of 8+ characters, then **Sign in** or **Create an account**. Every thread saved from then on belongs to that account, and each account keeps its own history. The dialog's **Cloud sync with Firebase instead** link switches to the Google-backed route described below. Accounts live on your own backend, so they need `TESSERACT_DATABASE_URL`; without one the dialog answers that account storage isn't set up yet and chats stay in this browser. Without an account the app keeps chats in this browser and, when a database is set, in the shared guest list. **Log out** returns to guest mode.
 
 - Passwords are hashed with PBKDF2-HMAC-SHA256 and a per-account salt (`240000` rounds); the plain password is never written, logged or returned.
 - Signing in returns a random bearer token. Only its SHA-256 hash is stored, it expires after 30 days, and **Log out** revokes it — other devices stay signed in.
@@ -223,7 +223,7 @@ Neither suite needs a GPU, a model, a browser or a Firebase project. The Python 
 | Symptom | Cause |
 | --- | --- |
 | Status dot stays red | The tunnel URL is stale (Colab restarted) or the cell is still downloading weights. Check `GET /health` in a browser tab. |
-| `401` on every request | `TESSERACT_TOKEN` is set in Colab but the sidebar's **Access token** is empty or different. |
+| `401` on every request | `TESSERACT_TOKEN` is set in Colab, so the API wants `X-TESSERACT-Token`. The browser app does not send it: leave the variable empty for the web app, or send the header yourself when calling the API directly. |
 | Answers take minutes | The runtime is on CPU, not GPU. Check `"cuda": true` in `/health`. |
 | "Firestore is blocking this account" | The rules in step 5 were not published. |
 | `/history` returns `503` | Neither `DATABASE_URL` nor `TESSERACT_DATABASE_URL` is set, or Postgres refused the connection (`sslmode=require` is usually needed). |
@@ -235,6 +235,7 @@ Neither suite needs a GPU, a model, a browser or a Firebase project. The Python 
 
 - Replaced `moondream2` with SmolVLM2-2.2B-Instruct and added a separate text model for non-image turns.
 - Added streaming answers, automatic source chips, an optional access token and prompt budgeting.
+- Defaulted to the hosted backend and removed the sidebar's access-token field; the app now identifies itself with an account bearer token.
 - Moved to a softer neutral design with a floating sidebar, suggestion cards and self-hosted fonts; added six accents and live dictation.
 - Added Firebase accounts and cloud chats, a help page and the legal pages.
 - Added embedding-based retrieval for attachments: each document is indexed once on the backend, and ranking mixes the question's similarity to each passage with the keyword score.
