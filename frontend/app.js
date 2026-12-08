@@ -89,7 +89,9 @@ function forgetLoadedConfig() {
 
 const STORAGE_KEY = "tesseract_ui_v3_sessions";
 const URL_KEY = "tesseract_ui_v3_tunnel";
-const TOKEN_KEY = "tesseract_ui_v3_token";
+// The permanent backend. A saved URL wins over it, and the field stays editable
+// so a temporary tunnel can be pasted over it at any time.
+const DEFAULT_TUNNEL_URL = "https://tesseract-jt4y.onrender.com";
 const ACCOUNT_KEY = "tesseract_ui_v3_account";
 const ACCENT_KEY = "tesseract_accent";
 const CLOUD_MIGRATION_KEY = MIGRATION_KEY;
@@ -101,13 +103,8 @@ const PDF_EXT = /\.pdf$/i;
 const clampNum = (val, min, max) => Math.min(max, Math.max(min, val));
 const $ = id => document.getElementById(id);
 
-function getAccessToken() {
-  try { return (localStorage.getItem(TOKEN_KEY) || "").trim(); } catch { return ""; }
-}
-
 function requestHeaders(extra = {}) {
-  const token = getAccessToken();
-  const headers = token ? { ...extra, "X-TESSERACT-Token": token } : { ...extra };
+  const headers = { ...extra };
   // Signed in, every backend call is identified by this account's token.
   if (appState.account?.token) headers.Authorization = `Bearer ${appState.account.token}`;
   return headers;
@@ -233,8 +230,7 @@ const appState = {
   pendingDocs: [],
   pendingImage: null,
   voiceActive: false,
-  deployedTunnelUrl: "",
-  tokenRequired: false
+  deployedTunnelUrl: ""
 };
 
 let promptBarApi = null;
@@ -2162,7 +2158,7 @@ function accountErrorMessage(status, detail) {
 /** One POST to the backend account routes, with readable failures. */
 async function accountPost(path, body, { token = "" } = {}) {
   const base = accountBackendUrl();
-  if (!base) throw new Error("Connect your Colab tunnel first (sidebar → Connect).");
+  if (!base) throw new Error("Connect your backend first (sidebar → Tunnel URL).");
   const headers = { "Content-Type": "application/json", ...requestHeaders() };
   if (token) headers.Authorization = `Bearer ${token}`;
   let res;
@@ -2297,7 +2293,7 @@ function updateLandingHint() {
   if (!hint) return;
   hint.textContent = accountBackendUrl()
     ? ""
-    : "No backend connected yet. Continue as a guest, then add your Colab tunnel in the sidebar to sign in.";
+    : "No backend connected yet. Continue as a guest, then add your Tunnel URL in the sidebar to sign in.";
 }
 
 function showLanding() {
@@ -2534,14 +2530,10 @@ async function checkBackendHealth(explicitUrl = "") {
       const short = String(data.model).split("/").pop().replace(/-Instruct$/i, "");
       if ($("statusModel")) $("statusModel").textContent = short;
     }
-    appState.tokenRequired = !!data.token_required;
     historyDatabase = !!data.database;
     renderAccountState();
     updateLandingHint();
     if (historyDatabase) pullHistory().catch(err => console.warn("Database sync:", err));
-    if (appState.tokenRequired && !getAccessToken()) {
-      showNotice("This backend needs an access token — add it in the sidebar", 6000);
-    }
     return true;
   } catch (err) {
     if (seq !== healthSeq) return false;
@@ -3036,9 +3028,7 @@ async function sendMessage(rawText, opts = {}) {
     const isAborted = err.name === "AbortError";
     const fallbackMsg = isAborted
       ? (accumulatedReply ? `${accumulatedReply}\n\n*(Stopped)*` : "Stopped response.")
-      : /token/i.test(err.message)
-        ? "The backend rejected the access token. Paste the token your Colab set as TESSERACT_TOKEN into the Access token field in the sidebar, then send again."
-        : `Couldn't reach the backend (${err.message}). Check your Colab tunnel URL in the sidebar and press Connect.`;
+      : `Couldn't reach the backend (${err.message}). Check your tunnel URL in the sidebar and press Connect.`;
 
     sess.messages.push({
       role: "assistant",
@@ -3118,17 +3108,6 @@ function bindEvents() {
   document.querySelectorAll("[data-accent-choice]").forEach(btn => {
     btn.onclick = () => applyAccent(btn.dataset.accentChoice, { persist: true });
   });
-
-  if ($("accessToken")) {
-    $("accessToken").value = getAccessToken();
-    $("accessToken").addEventListener("input", e => {
-      try {
-        const value = e.target.value.trim();
-        if (value) localStorage.setItem(TOKEN_KEY, value);
-        else localStorage.removeItem(TOKEN_KEY);
-      } catch {}
-    });
-  }
 
   const SUGGESTIONS = {
     debug: { text: "Here is my code. Find the bug and suggest a fix:\n\n" },
@@ -3479,11 +3458,11 @@ window.tesseractUI = {
 function init() {
   const tunnelEl = $("tunnelUrl");
   if (tunnelEl) {
-    const savedUrl = normalizeTunnelUrl(localStorage.getItem(URL_KEY));
-    if (savedUrl) {
-      tunnelEl.value = savedUrl;
-      appState.deployedTunnelUrl = savedUrl;
-    }
+    let savedUrl = "";
+    try { savedUrl = normalizeTunnelUrl(localStorage.getItem(URL_KEY)); } catch {}
+    const url = savedUrl || DEFAULT_TUNNEL_URL;
+    tunnelEl.value = url;
+    appState.deployedTunnelUrl = url;
   }
   appState.account = loadStoredAccount();
   renderAccountState();

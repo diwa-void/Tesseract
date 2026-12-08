@@ -488,24 +488,56 @@ aside.sidebar.open {
   box-shadow: var(--shadow-sm);
 }
 
-.accent-row { display: flex; gap: 8px; }
+.accent-row { display: flex; align-items: center; gap: 9px; }
+
+/* Small, so keep the fill a soft sphere: a radial gradient plus a highlight
+   reads smooth where a 24px linear gradient looked stepped and jagged. The
+   selected ring sits outside the fill (no border) so it never clips it. */
 .accent-swatch {
-  width: 24px;
-  height: 24px;
+  flex: none;
+  width: 26px;
+  height: 26px;
   padding: 0;
+  border: 0;
   border-radius: 50%;
-  border: 2px solid transparent;
-  box-shadow: 0 0 0 1px var(--line) inset;
-  transition: transform 0.15s var(--ease), border-color 0.15s;
+  -webkit-appearance: none;
+  appearance: none;
+  background-repeat: no-repeat;
+  box-shadow: 0 0 0 1px var(--line), var(--accent-swatch-shade, none);
+  transition: transform 0.15s var(--ease), box-shadow 0.15s;
 }
-.accent-swatch:hover { transform: scale(1.08); }
-.accent-swatch[aria-pressed="true"] { border-color: var(--text); }
-.accent-swatch[data-accent="ice"] { background: linear-gradient(135deg, #a7b0ff, #6d7bf0); }
-.accent-swatch[data-accent="violet"] { background: linear-gradient(135deg, #c9b6ff, #7c3aed); }
-.accent-swatch[data-accent="ember"] { background: linear-gradient(135deg, #ffc09a, #c2410c); }
-.accent-swatch[data-accent="mint"] { background: linear-gradient(135deg, #a6f2da, #0f766e); }
-.accent-swatch[data-accent="rose"] { background: linear-gradient(135deg, #ffc0cf, #be123c); }
-.accent-swatch[data-accent="sand"] { background: linear-gradient(135deg, #f2ddb0, #a16207); }
+.accent-swatch:hover { transform: scale(1.06); }
+.accent-swatch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.accent-swatch[aria-pressed="true"] {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 3px var(--text);
+}
+.accent-swatch[data-accent="ice"] {
+  --accent-swatch-shade: inset 0 1px 2px rgba(255, 255, 255, 0.35);
+  background-image: radial-gradient(circle at 34% 30%, #ced4ff 0%, #8e99ff 45%, #6d7bf0 100%);
+}
+.accent-swatch[data-accent="violet"] {
+  --accent-swatch-shade: inset 0 1px 2px rgba(255, 255, 255, 0.35);
+  background-image: radial-gradient(circle at 34% 30%, #ddd0ff 0%, #b394fa 45%, #7c3aed 100%);
+}
+.accent-swatch[data-accent="ember"] {
+  --accent-swatch-shade: inset 0 1px 2px rgba(255, 255, 255, 0.35);
+  background-image: radial-gradient(circle at 34% 30%, #ffdcc6 0%, #f4a173 45%, #c2410c 100%);
+}
+.accent-swatch[data-accent="mint"] {
+  --accent-swatch-shade: inset 0 1px 2px rgba(255, 255, 255, 0.35);
+  background-image: radial-gradient(circle at 34% 30%, #d2f8ec 0%, #66d9c4 45%, #0f766e 100%);
+}
+.accent-swatch[data-accent="rose"] {
+  --accent-swatch-shade: inset 0 1px 2px rgba(255, 255, 255, 0.35);
+  background-image: radial-gradient(circle at 34% 30%, #ffdae3 0%, #f2829f 45%, #be123c 100%);
+}
+.accent-swatch[data-accent="sand"] {
+  --accent-swatch-shade: inset 0 1px 2px rgba(255, 255, 255, 0.35);
+  background-image: radial-gradient(circle at 34% 30%, #f9ebcd 0%, #dcc084 45%, #a16207 100%);
+}
 
 .btn-connect {
   width: 100%;

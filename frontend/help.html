@@ -54,7 +54,6 @@
       <a href="#pieces">The pieces</a>
       <a href="#backend">Start the backend</a>
       <a href="#connect">Connect the app</a>
-      <a href="#token">Access token</a>
       <a href="#ask">Asking questions</a>
       <a href="#attachments">Attachments</a>
       <a href="#dictation">Dictation</a>
@@ -108,17 +107,16 @@
         </ol>
         <p>Re-running the cell is safe: if a server is already listening on the port it reuses it instead of loading a second copy of the model into VRAM.</p>
         <h3>Optional environment variables</h3>
-        <pre><code>%env TESSERACT_TOKEN=my-secret
-%env TESSERACT_TEXT_MODEL=Qwen/Qwen2.5-3B-Instruct
+        <pre><code>%env TESSERACT_TEXT_MODEL=Qwen/Qwen2.5-3B-Instruct
 
 # then run colab_server.py</code></pre>
-        <p><code>TESSERACT_TOKEN</code> turns on the access-token check. <code>TESSERACT_TEXT_MODEL</code> picks the model used for questions without an image; set it to an empty string to answer everything with the vision model.</p>
+        <p><code>TESSERACT_TEXT_MODEL</code> picks the model used for questions without an image; set it to an empty string to answer everything with the vision model.</p>
       </section>
 
       <section class="doc-section" id="connect">
         <h2>Connect the app</h2>
         <ol class="steps">
-          <li>Open the sidebar (the menu button, top left) and find <strong>Colab tunnel</strong>.</li>
+          <li>Open the sidebar (the menu button, top left) and find <strong>Tunnel URL</strong>.</li>
           <li>Paste the tunnel address. The field cleans it up if you paste the whole <code>/health</code> link or forget the <code>https://</code>.</li>
           <li>Press <strong>Connect</strong>, or press Enter in the field. The app calls <code>/health</code> once and remembers the address for next time.</li>
         </ol>
@@ -134,20 +132,6 @@
             <tr><td>Offline</td><td>No tunnel, a dead tunnel, or a wrong address. Re-run the cell and copy the fresh URL.</td></tr>
           </tbody>
         </table>
-      </section>
-
-      <section class="doc-section" id="token">
-        <h2>Access token</h2>
-        <p>If you set <code>TESSERACT_TOKEN</code> in Colab, the server refuses <code>/chat</code> and <code>/search</code> without a matching header. Paste the same value into <strong>Access token</strong> in the sidebar.</p>
-        <ul>
-          <li>The token is stored in this browser's local storage and sent as the <code>X-TESSERACT-Token</code> header.</li>
-          <li>It is only required when the Colab sets one. Leaving the field empty is normal for a private tunnel.</li>
-          <li>If it is missing or wrong, the reply says <em>"The backend rejected the access token"</em> — fix the field and send again.</li>
-          <li><code>/health</code> stays public on purpose, so the status pill can still say Online while chat requires the token.</li>
-        </ul>
-        <div class="callout">
-          Treat the tunnel URL and the token as one key. Anyone holding both can use your GPU quota.
-        </div>
       </section>
 
       <section class="doc-section" id="ask">
@@ -242,10 +226,6 @@
             <tr>
               <td>Connecting… then Timed out</td>
               <td>The Colab is waking up or still loading weights. Watch the cell's output; the first request after a restart is always the slowest.</td>
-            </tr>
-            <tr>
-              <td>"The backend rejected the access token"</td>
-              <td>The Colab sets <code>TESSERACT_TOKEN</code> and the sidebar value does not match. Paste it again with no spaces.</td>
             </tr>
             <tr>
               <td>"Couldn't reach the backend (HTTP 502)"</td>
