@@ -656,6 +656,111 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(allowed.status_code, 200)
 
 
+class EnvFileTests(unittest.TestCase):
+    """The dotenv reader must be forgiving and must not override real env vars."""
+
+    def test_parses_quotes_comments_and_blank_lines(self):
+        import tempfile
+
+        with tempfile.NamedTemporaryFile("w", suffix=".env", delete=False) as handle:
+            handle.write('# comment\n\nDB="postgres://x"\nTOKEN=\'abc\'\nWEIRD=  spaced  \n')
+            path = handle.name
+        with mock.patch.dict(os.environ, {}, clear=False):
+            for key in ("DB", "TOKEN", "WEIRD"):
+                os.environ.pop(key, None)
+            srv._load_env_file(path)
+            self.assertEqual(os.environ["DB"], "postgres://x")
+            self.assertEqual(os.environ["TOKEN"], "abc")
+            self.assertEqual(os.environ["WEIRD"], "spaced")
+
+    def test_existing_values_win_and_a_missing_file_is_harmless(self):
+        import tempfile
+
+        with tempfile.NamedTemporaryFile("w", suffix=".env", delete=False) as handle:
+            handle.write("KEPT=from-file\n")
+            path = handle.name
+        with mock.patch.dict(os.environ, {"KEPT": "from-shell"}):
+            srv._load_env_file(path)
+            srv._load_env_file(path + ".missing")
+            self.assertEqual(os.environ["KEPT"], "from-shell")
+
+
+class FunctionUrlTests(unittest.TestCase):
+    def test_no_suffix_means_no_url(self):
+        with mock.patch.object(srv, "FUNCTION_SUFFIX", ""), mock.patch.object(srv, "BRANCH_ID", "br-1"):
+            self.assertEqual(srv.function_url("hello"), "")
+
+    def test_builds_the_branch_function_url(self):
+        with mock.patch.object(srv, "FUNCTION_SUFFIX", "compute.c-9.us-east-2.aws.neon.tech"), mock.patch.object(
+            srv, "BRANCH_ID", "br-odd-meadow"
+        ):
+            self.assertEqual(
+                srv.function_url("hello"),
+                "https://br-odd-meadow-hello.compute.c-9.us-east-2.aws.neon.tech/",
+            )
+
+
+class NeonServiceRouteTests(unittest.TestCase):
+    """The Neon service routes with nothing configured (the default unit-test env)."""
+
+    def setUp(self):
+        from fastapi.testclient import TestClient
+
+        self.client = TestClient(srv.app)
+
+    def test_services_lists_every_service_without_secrets(self):
+        body = self.client.get("/services").json()
+        self.assertEqual(
+            set(body),
+            {"postgres", "accounts", "storage", "functions", "ai_gateway", "auth", "realtime"},
+        )
+        for entry in body.values():
+            self.assertNotIn("secret", str(entry).lower())
+            self.assertNotIn("token", str(entry).lower())
+
+    def test_storage_routes_say_503_when_unconfigured(self):
+        with mock.patch.object(srv, "STORAGE_READY", False):
+            self.assertEqual(self.client.get("/storage/files").status_code, 503)
+            self.assertEqual(
+                self.client.post("/storage/upload", json={"name": "a.txt", "content_base64": "aGk="}).status_code,
+                503,
+            )
+
+    def test_upload_rejects_bad_base64(self):
+        with mock.patch.object(srv, "STORAGE_READY", True), mock.patch.object(srv, "_s3"):
+            res = self.client.post("/storage/upload", json={"name": "a.txt", "content_base64": "not base64!"})
+        self.assertEqual(res.status_code, 422)
+
+    def test_upload_stores_the_bytes_under_a_safe_key(self):
+        client = mock.MagicMock()
+        with mock.patch.object(srv, "STORAGE_READY", True), mock.patch.object(srv, "_s3", return_value=client), mock.patch.object(
+            srv, "S3_BUCKET", "uploads"
+        ):
+            res = self.client.post(
+                "/storage/upload",
+                json={"name": "../my notes/ü.txt", "content_base64": "aGk="},
+            )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json(), {"bucket": "uploads", "key": "my-notes/-.txt", "bytes": 2})
+        kwargs = client.put_object.call_args.kwargs
+        self.assertEqual(kwargs["Bucket"], "uploads")
+        self.assertEqual(kwargs["Body"], b"hi")
+
+    def test_ai_gateway_says_503_when_unconfigured(self):
+        with mock.patch.object(srv, "AI_GATEWAY_READY", False):
+            self.assertEqual(self.client.post("/ai/generate", json={"prompt": "hi"}).status_code, 503)
+
+    def test_functions_say_503_without_a_host_suffix(self):
+        with mock.patch.object(srv, "FUNCTION_SUFFIX", ""):
+            self.assertEqual(self.client.post("/functions/hello").status_code, 503)
+
+    def test_the_access_token_gates_the_service_routes(self):
+        with mock.patch.object(srv, "TOKEN", "s3cret"), mock.patch.object(srv, "FUNCTION_SUFFIX", ""):
+            self.assertEqual(self.client.post("/functions/hello").status_code, 401)
+            self.assertEqual(self.client.post("/ai/generate", json={"prompt": "hi"}).status_code, 401)
+        self.assertEqual(self.client.get("/services").status_code, 200)
+
+
 class HistoryStoreTests(unittest.TestCase):
     """The Postgres store's own behaviour, with psycopg replaced by a recorder."""
 
@@ -703,3 +808,250 @@ class HistoryStoreTests(unittest.TestCase):
         with mock.patch.object(store, "_connect", return_value=conn):
             self.assertEqual(store.list_sessions(), conn.rows)
         self.assertIn("ORDER BY updated_at DESC", conn.calls[-1][0])
+
+
+class _FakeAccounts:
+    """Stand-in for the account store: accounts, tokens and scoped threads."""
+
+    def __init__(self, enabled=True, fail=False):
+        self.enabled = enabled
+        self.fail = fail
+        self.rows = {}       # lower username -> {id, username, password}
+        self.tokens = {}     # token -> account id
+        self.sessions = {}   # account id -> list of threads
+        self._next = 0
+
+    def _maybe_fail(self):
+        if self.fail:
+            raise OSError("connection refused")
+
+    def create(self, username, password):
+        self._maybe_fail()
+        if username.lower() in self.rows:
+            raise srv._UsernameTaken()
+        self._next += 1
+        row = {"id": f"acct_{self._next}", "username": username, "password": password}
+        self.rows[username.lower()] = row
+        return {"id": row["id"], "username": row["username"]}
+
+    def authenticate(self, username, password):
+        self._maybe_fail()
+        row = self.rows.get(username.lower())
+        if not row or row["password"] != password:
+            return None
+        return {"id": row["id"], "username": row["username"]}
+
+    def issue_token(self, account_id):
+        token = f"token_{len(self.tokens) + 1}"
+        self.tokens[token] = account_id
+        return token
+
+    def account_for_token(self, token):
+        self._maybe_fail()
+        account_id = self.tokens.get(token)
+        for row in self.rows.values():
+            if row["id"] == account_id:
+                return {"id": row["id"], "username": row["username"]}
+        return None
+
+    def revoke_token(self, token):
+        self.tokens.pop(token, None)
+
+    def list_sessions(self, account_id):
+        self._maybe_fail()
+        return list(self.sessions.get(account_id, []))
+
+    def replace_sessions(self, account_id, sessions):
+        self._maybe_fail()
+        self.sessions[account_id] = list(sessions)
+        return len(sessions)
+
+
+class AccountStoreTests(unittest.TestCase):
+    """Hashing, tokens and the SQL the account store writes."""
+
+    class _Conn:
+        def __init__(self):
+            self.calls = []
+            self.row = None
+
+        def execute(self, sql, params=None):
+            self.calls.append((" ".join(sql.split()), params))
+            return self
+
+        def fetchone(self):
+            return self.row
+
+        def fetchall(self):
+            return []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def test_passwords_are_salted_and_verified(self):
+        stored = srv._hash_password("correct horse")
+        self.assertTrue(stored.startswith("pbkdf2_sha256$"))
+        self.assertNotIn("correct horse", stored)
+        self.assertTrue(srv._verify_password("correct horse", stored))
+        self.assertFalse(srv._verify_password("wrong horse", stored))
+        self.assertNotEqual(stored, srv._hash_password("correct horse"))   # a fresh salt
+
+    def test_a_broken_hash_is_simply_wrong(self):
+        for stored in ("", "not-a-hash", "md5$1$a$b", "pbkdf2_sha256$x$y$z"):
+            self.assertFalse(srv._verify_password("anything", stored))
+
+    def test_tokens_are_compared_by_hash(self):
+        token = "a-token-value"
+        self.assertEqual(srv._token_hash(token), srv._token_hash(token))
+        self.assertNotEqual(srv._token_hash(token), token)
+        self.assertEqual(len(srv._token_hash(token)), 64)
+        self.assertNotEqual(srv._token_hash(token), srv._token_hash(token + "x"))
+
+    def test_a_store_without_a_url_is_disabled(self):
+        self.assertFalse(srv._AccountStore("").enabled)
+        self.assertTrue(srv._AccountStore("postgresql://x/y").enabled)
+
+    def test_create_hashes_the_password_and_lowercases_the_lookup(self):
+        conn = self._Conn()
+        store = srv._AccountStore("postgresql://x/y")
+        with mock.patch.object(store, "_connect", return_value=conn):
+            account = store.create("Ada", "hunter2hunter2")
+        self.assertTrue(account["id"].startswith("acct_"))
+        self.assertEqual(account["username"], "Ada")
+        select = [c for c in conn.calls if c[0].startswith("SELECT 1 FROM accounts")][0]
+        self.assertEqual(select[1], ("ada",))
+        insert = [c for c in conn.calls if c[0].startswith("INSERT INTO accounts")][0]
+        self.assertEqual(insert[1][1:3], ("Ada", "ada"))
+        self.assertTrue(insert[1][3].startswith("pbkdf2_sha256$"))
+        self.assertNotEqual(insert[1][3], "hunter2hunter2")
+
+    def test_a_taken_user_id_raises(self):
+        conn = self._Conn()
+        conn.row = (1,)
+        store = srv._AccountStore("postgresql://x/y")
+        with mock.patch.object(store, "_connect", return_value=conn):
+            with self.assertRaises(srv._UsernameTaken):
+                store.create("ada", "hunter2hunter2")
+
+    def test_history_rows_are_keyed_by_account(self):
+        conn = self._Conn()
+        store = srv._AccountStore("postgresql://x/y")
+        with mock.patch.object(store, "_connect", return_value=conn):
+            saved = store.replace_sessions("acct_1", [{"id": "t1", "title": "Mine", "updatedAt": 5}])
+        self.assertEqual(saved, 1)
+        insert = [c for c in conn.calls if c[0].startswith("INSERT INTO account_sessions")][0]
+        self.assertEqual(insert[1][:3], ("acct_1", "t1", "Mine"))
+        self.assertIn("ON CONFLICT (account_id, id) DO UPDATE", insert[0])
+        self.assertEqual(conn.calls[-1][1], ("acct_1", ["t1"]))
+
+
+class AccountRouteTests(unittest.TestCase):
+    """Sign up, sign in, and the per-account history."""
+
+    def setUp(self):
+        from fastapi.testclient import TestClient
+
+        self.client = TestClient(srv.app)
+        srv._LOGIN_FAILS.clear()
+
+    def _patches(self, accounts=None, history=None):
+        return (
+            mock.patch.object(srv, "ACCOUNTS", accounts if accounts is not None else _FakeAccounts()),
+            mock.patch.object(srv, "HISTORY", history if history is not None else _FakeHistory()),
+        )
+
+    def test_signup_returns_a_token_and_me_names_the_account(self):
+        with self._patches()[0], self._patches()[1]:
+            res = self.client.post(
+                "/auth/signup", json={"username": "ada", "password": "hunter2hunter2"}
+            )
+            self.assertEqual(res.status_code, 201)
+            body = res.json()
+            self.assertEqual(body["account"]["username"], "ada")
+            me = self.client.get(
+                "/auth/me", headers={"Authorization": f"Bearer {body['token']}"}
+            )
+        self.assertEqual(me.status_code, 200)
+        self.assertEqual(me.json(), {"id": body["account"]["id"], "username": "ada"})
+
+    def test_a_duplicate_user_id_is_a_409_ignoring_case(self):
+        with self._patches()[0], self._patches()[1]:
+            self.client.post("/auth/signup", json={"username": "Ada", "password": "longenough1"})
+            res = self.client.post("/auth/signup", json={"username": "ada", "password": "longenough2"})
+        self.assertEqual(res.status_code, 409)
+
+    def test_bad_user_ids_and_short_passwords_are_422(self):
+        with self._patches()[0], self._patches()[1]:
+            bad_name = self.client.post("/auth/signup", json={"username": "a b", "password": "longenough1"})
+            short = self.client.post("/auth/signup", json={"username": "ada", "password": "short"})
+        self.assertEqual(bad_name.status_code, 422)
+        self.assertEqual(short.status_code, 422)
+
+    def test_login_needs_the_right_password(self):
+        with self._patches()[0], self._patches()[1]:
+            self.client.post("/auth/signup", json={"username": "ada", "password": "hunter2hunter2"})
+            wrong = self.client.post("/auth/login", json={"username": "ada", "password": "nope-nope"})
+            right = self.client.post("/auth/login", json={"username": "ada", "password": "hunter2hunter2"})
+        self.assertEqual(wrong.status_code, 401)
+        self.assertEqual(right.status_code, 200)
+        self.assertTrue(right.json()["token"])
+
+    def test_repeated_failures_are_throttled(self):
+        with self._patches()[0], self._patches()[1]:
+            for _ in range(srv.ACCOUNT_FAIL_LIMIT):
+                self.client.post("/auth/login", json={"username": "ada", "password": "wrong-password"})
+            res = self.client.post("/auth/login", json={"username": "ada", "password": "wrong-password"})
+        self.assertEqual(res.status_code, 429)
+
+    def test_logout_revokes_the_token(self):
+        with self._patches()[0], self._patches()[1]:
+            token = self.client.post(
+                "/auth/signup", json={"username": "ada", "password": "hunter2hunter2"}
+            ).json()["token"]
+            headers = {"Authorization": f"Bearer {token}"}
+            self.assertEqual(self.client.post("/auth/logout", headers=headers).status_code, 200)
+            self.assertEqual(self.client.get("/auth/me", headers=headers).status_code, 401)
+
+    def test_history_is_scoped_to_the_signed_in_account(self):
+        with self._patches()[0], self._patches()[1]:
+            ada = self.client.post(
+                "/auth/signup", json={"username": "ada", "password": "hunter2hunter2"}
+            ).json()
+            bob = self.client.post(
+                "/auth/signup", json={"username": "bob", "password": "hunter2hunter2"}
+            ).json()
+            h1 = {"Authorization": f"Bearer {ada['token']}"}
+            h2 = {"Authorization": f"Bearer {bob['token']}"}
+            self.client.put("/history", json={"sessions": [{"id": "t1", "title": "Ada's"}]}, headers=h1)
+            self.client.put(
+                "/history",
+                json={"sessions": [{"id": "t1", "title": "Bob's"}, {"id": "t2"}]},
+                headers=h2,
+            )
+            one = self.client.get("/history", headers=h1).json()
+            two = self.client.get("/history", headers=h2).json()
+        self.assertEqual(one["account"], "ada")
+        self.assertEqual([s["title"] for s in one["sessions"]], ["Ada's"])
+        self.assertEqual(len(two["sessions"]), 2)
+
+    def test_an_invalid_token_is_a_401_not_the_guest_list(self):
+        with self._patches()[0], self._patches()[1]:
+            res = self.client.get("/history", headers={"Authorization": "Bearer nope"})
+        self.assertEqual(res.status_code, 401)
+
+    def test_guests_still_use_the_shared_history(self):
+        history = _FakeHistory([{"id": "guest-1"}])
+        with self._patches(history=history)[0], self._patches(history=history)[1]:
+            body = self.client.get("/history").json()
+        self.assertEqual(body["sessions"], [{"id": "guest-1"}])
+
+    def test_a_missing_database_turns_accounts_off(self):
+        with self._patches(accounts=_FakeAccounts(enabled=False))[0], self._patches()[1]:
+            res = self.client.post(
+                "/auth/signup", json={"username": "ada", "password": "hunter2hunter2"}
+            )
+        self.assertEqual(res.status_code, 503)
+        self.assertIn("TESSERACT_DATABASE_URL", res.json()["detail"])

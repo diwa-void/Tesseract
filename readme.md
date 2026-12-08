@@ -39,7 +39,11 @@ Re-running the cell is safe: an existing server on the port is reused instead of
 | `GET /search?q=` | The web search the app would run, with ranked results. |
 | `POST /embed` | Unit vectors for up to 64 texts. The app uses it to index attached documents, and to embed each question. |
 | `POST /stop` | Cancels the answer currently generating. |
-| `GET /history` | Every stored chat thread, newest first. Needs `TESSERACT_DATABASE_URL`, otherwise `503`. |
+| `POST /auth/signup` | Create an account from a user ID and password, and sign it in. Needs `TESSERACT_DATABASE_URL`. |
+| `POST /auth/login` | Sign in; the reply carries a bearer token the app sends with every later call. |
+| `GET /auth/me` | Which account a bearer token belongs to. |
+| `POST /auth/logout` | Revoke the bearer token that was sent. |
+| `GET /history` | Every stored chat thread, newest first. Signed in, only that account's. Needs `TESSERACT_DATABASE_URL`, otherwise `503`. |
 | `PUT /history` | Replaces the stored threads with the posted list — the app saves its whole state in one write. |
 
 `backend/clients/` holds a dependency-free client for the same API and a terminal chat built on it — see [Clients](#clients).
@@ -63,7 +67,8 @@ What stays on the machine: chats (localStorage plus IndexedDB for attachments an
 
 | Key | Holds |
 | --- | --- |
-| `tesseract_ui_v3_tunnel` / `tesseract_ui_v3_token` / `tesseract_ui_v3_sessions` | Tunnel URL, access token, chat list. |
+| `tesseract_ui_v3_tunnel` / `tesseract_ui_v3_token` / `tesseract_ui_v3_sessions` | Tunnel URL, access token, guest chat list. |
+| `tesseract_ui_v3_account` / `tesseract_ui_v3_sessions:<account id>` | The signed-in account and its session token, and that account's own chat list. |
 | `tesseract_theme` / `tesseract_accent` | Dark or light, and one of six accents: ice, violet, ember, mint, rose, sand. |
 | `tesseract_firebase_config_v1` / `tesseract_cloud_migrated_v1` | Pasted Firebase config, and whether this browser has already uploaded its chats. |
 | IndexedDB `tesseract_docs` | Attachment copies, so a photo or document survives a reload. |
@@ -97,7 +102,35 @@ Firebase needs an account and a Google project. If you would rather keep the thr
 3. Run the cell and reload the app. `GET /health` reports `"database": true`; if it says `false`, the variable was not set in the kernel that started the server.
 4. The app pulls `/history` once per page load, merges it with the browser copy (the newest version of each thread wins) and writes back a second after each change. Deleting a chat deletes it from the database, because a save replaces the whole list.
 
-The table is `chat_sessions (id, title, updated_at, payload jsonb)`. `payload` is the thread exactly as the browser stores it, so the schema does not change when the UI does. Threads belong to the database, not to a person: anyone who can reach the tunnel reads the same history, so keep `TESSERACT_TOKEN` set when the tunnel is public.
+## Accounts (user ID and password)
+
+Signing in is optional. Without an account the app keeps chats in this browser and, when a database is set, in the shared guest list. An account gives each person their own history: **Sign in → Create an account**, pick a user ID (3-32 letters, numbers, `.`, `-` or `_`) and a password of 8+ characters, and every thread saved from then on belongs to that account.
+
+- Passwords are hashed with PBKDF2-HMAC-SHA256 and a per-account salt (`240000` rounds); the plain password is never written, logged or returned.
+- Signing in returns a random bearer token. Only its SHA-256 hash is stored, it expires after 30 days, and **Log out** revokes it — other devices stay signed in.
+- Eight wrong passwords within five minutes for the same user ID answer `429` until the window passes.
+- The app sends `Authorization: Bearer <token>` with its backend calls. A token that is present but invalid is a `401`, never a fallback to the shared guest history.
+- Chat lists are kept per account in the browser too, so two accounts on one device never see each other's threads. Guest chats stay guest chats; they are not copied into an account.
+
+The tables are `accounts (id, username, username_lower, password_hash, created_at)`, `account_tokens (token_hash, account_id, created_at, expires_at)` and `account_sessions (account_id, id, title, updated_at, payload)` with `PRIMARY KEY (account_id, id)`. They are created on first use, like `chat_sessions`.
+
+## Other Neon services (optional)
+
+`.env.local`, written by `neon deploy` and git-ignored, is read at startup when it exists, so the Colab cell and a local run share the same credentials. `GET /services` reports what is configured, as URLs and booleans only — every token stays server-side and never reaches the browser.
+
+| Route | Service | Reads |
+| --- | --- | --- |
+| `GET` / `PUT /history` | Postgres | `DATABASE_URL` |
+| `POST /auth/signup`, `/auth/login`, `/auth/logout`, `GET /auth/me` | Postgres | `DATABASE_URL` |
+| `POST /storage/upload`, `GET /storage/files`, `GET /storage/file?key=` | Object storage (S3 API) | `AWS_ENDPOINT_URL_S3`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, optional `TESSERACT_BUCKET` (default `uploads`) |
+| `POST /functions/{slug}` | Neon Functions | `NEON_BRANCH_ID`, `NEON_FUNCTION_HOST_SUFFIX` |
+| `POST /ai/generate` | AI Gateway | `NEON_AI_GATEWAY_BASE_URL`, `NEON_AI_GATEWAY_TOKEN`; calls `/v1/chat/completions` and picks a model from `/v1/models` when none is given. Needs a plan that includes AI Gateway — the Free plan answers `403 paid_plan_required` |
+| — | Neon Auth | `NEON_AUTH_BASE_URL`, `NEON_AUTH_JWKS_URL`, surfaced by `/services`; there is no sign-in UI yet |
+| — | Realtime | `NEON_REALTIME_URL`, `NEON_REALTIME_SECRET`; sealing a query needs the Node SDK, and this app has no Node server |
+
+`neon.ts` is the source of truth for what the branch runs; `neon deploy` (or `bun run deploy:neon`) re-applies it.
+
+The table is `chat_sessions (id, title, updated_at, payload jsonb)`. `payload` is the thread exactly as the browser stores it, so the schema does not change when the UI does. Guest threads belong to the database, not to a person: anyone who can reach the tunnel reads the same guest history, so keep `TESSERACT_TOKEN` set when the tunnel is public. Signed-in accounts use their own `account_sessions` rows instead — see [Accounts](#accounts-user-id-and-password).
 
 The config is resolved in this order: pasted in this browser, `firebase-config.js`, then the `FIREBASE_CONFIG` constant in `app.js`.
 
@@ -196,7 +229,8 @@ Neither suite needs a GPU, a model, a browser or a Firebase project. The Python 
 | `401` on every request | `TESSERACT_TOKEN` is set in Colab but the sidebar's **Access token** is empty or different. |
 | Answers take minutes | The runtime is on CPU, not GPU. Check `"cuda": true` in `/health`. |
 | "Firestore is blocking this account" | The rules in step 5 were not published. |
-| `/history` returns `503` | `TESSERACT_DATABASE_URL` is not set, or Postgres refused the connection (`sslmode=require` is usually needed). |
+| `/history` returns `503` | Neither `DATABASE_URL` nor `TESSERACT_DATABASE_URL` is set, or Postgres refused the connection (`sslmode=require` is usually needed). |
+| `/ai/generate` returns `403 paid_plan_required` | The Neon plan does not include AI Gateway. |
 | Sign-in rejected on a hosted copy | The domain is missing from **Authentication → Authorized domains**. |
 | Photos ignored | The model answered a text-only turn; send the photo with the question in the same message. |
 

@@ -1,0 +1,16 @@
+{
+  "name": "tesseract",
+  "private": true,
+  "scripts": {
+    "build": "bun build frontend/app.js frontend/retrieval.js frontend/cloud.js --outdir dist --target browser",
+    "deploy:neon": "neon config apply --project-id crimson-salad-83521147 --branch production"
+  },
+  "dependencies": {
+    "@neon/config": "^1.14.18",
+    "@neon/env": "^2.1.21"
+  },
+  "devDependencies": {
+    "jiti": "2.7.0",
+    "neon": "^9.15.3"
+  }
+}

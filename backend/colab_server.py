@@ -32,6 +32,35 @@ import os
 import subprocess
 import sys
 
+
+def _load_env_file(path: str) -> None:
+    """Read KEY=VALUE pairs from a dotenv file without overriding real env vars.
+
+    `neon deploy` writes .env.local at the repository root; loading it here means
+    the Colab cell and a local run both pick up the same service credentials.
+    """
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            lines = handle.readlines()
+    except OSError:
+        return
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        if key.startswith("export "):
+            key = key[len("export "):].strip()
+        if not key or key in os.environ:
+            continue
+        os.environ[key] = value.strip().strip('"').strip("'")
+
+
+# The unit tests stay offline and hermetic, so they skip the file.
+if os.environ.get("TESSERACT_SKIP_LOAD") != "1":
+    _load_env_file(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".env.local"))
+
 # ----------------------------------------------------------------------------
 # 1. Dependencies (only installs what is missing)
 # ----------------------------------------------------------------------------
@@ -85,6 +114,15 @@ if _DB_URL_ENV and os.environ.get("TESSERACT_SKIP_LOAD") != "1":
     if importlib.util.find_spec("psycopg") is None:
         print("Installing packages: psycopg[binary]", flush=True)
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", "psycopg[binary]"], check=True)
+
+# Same rule for the S3 client the object-storage routes use.
+if (
+    os.environ.get("AWS_ENDPOINT_URL_S3", "").strip()
+    and os.environ.get("TESSERACT_SKIP_LOAD") != "1"
+    and importlib.util.find_spec("boto3") is None
+):
+    print("Installing packages: boto3", flush=True)
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "boto3"], check=True)
 if _installs and _NEEDS_DEPS:
     print("Installing packages:", " ".join(_installs), flush=True)
     subprocess.run([sys.executable, "-m", "pip", "install", "-q", *_installs], check=True)
@@ -100,6 +138,8 @@ if _installs and _NEEDS_DEPS:
 # ----------------------------------------------------------------------------
 import base64
 import gzip
+import hashlib
+import hmac
 import html as html_lib
 import io
 import json
@@ -108,6 +148,7 @@ import secrets
 import shutil
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
@@ -153,6 +194,66 @@ HISTORY_TABLE = "chat_sessions"
 HISTORY_MAX_SESSIONS = 200             # one save is a full rewrite of the list
 HISTORY_MAX_BYTES = 4 * 1024 * 1024    # per save request, after JSON encoding
 HISTORY_TIMEOUT_SEC = 10               # connect timeout; Colab networks are slow
+
+# Accounts: a user ID and password stored in the same database. A sign-in
+# returns an opaque bearer token; only its SHA-256 hash is stored, so tokens in
+# a database dump cannot be replayed. Chats belong to the account that saved
+# them, and each token expires on its own.
+ACCOUNT_TABLE = "accounts"
+ACCOUNT_TOKEN_TABLE = "account_tokens"
+ACCOUNT_HISTORY_TABLE = "account_sessions"
+ACCOUNT_USERNAME_RE = re.compile(r"^[A-Za-z0-9._-]{3,32}$")
+ACCOUNT_PASSWORD_MIN = 8
+ACCOUNT_PASSWORD_MAX = 200
+ACCOUNT_TOKEN_DAYS = 30
+ACCOUNT_FAIL_LIMIT = 8          # wrong passwords per user ID ...
+ACCOUNT_FAIL_WINDOW = 300       # ... inside this many seconds
+PBKDF2_ITERATIONS = 240_000
+
+# The other Neon services, all optional and all server-side: their tokens must
+# never reach the browser, so the routes below are the only way the app uses
+# them. Missing values simply turn a feature off.
+S3_ENDPOINT = os.environ.get("AWS_ENDPOINT_URL_S3", "").strip()
+S3_REGION = os.environ.get("AWS_REGION", "").strip() or "us-east-1"
+S3_KEY = os.environ.get("AWS_ACCESS_KEY_ID", "").strip()
+S3_SECRET = os.environ.get("AWS_SECRET_ACCESS_KEY", "").strip()
+S3_BUCKET = os.environ.get("TESSERACT_BUCKET", "uploads").strip() or "uploads"
+STORAGE_READY = bool(S3_ENDPOINT and S3_KEY and S3_SECRET)
+
+AI_GATEWAY_URL = os.environ.get("NEON_AI_GATEWAY_BASE_URL", "").strip().rstrip("/")
+AI_GATEWAY_TOKEN = os.environ.get("NEON_AI_GATEWAY_TOKEN", "").strip()
+AI_GATEWAY_READY = bool(AI_GATEWAY_URL and AI_GATEWAY_TOKEN)
+
+AUTH_BASE_URL = os.environ.get("NEON_AUTH_BASE_URL", "").strip().rstrip("/")
+AUTH_JWKS_URL = os.environ.get("NEON_AUTH_JWKS_URL", "").strip()
+
+REALTIME_URL = os.environ.get("NEON_REALTIME_URL", "").strip()
+REALTIME_READY = bool(REALTIME_URL and os.environ.get("NEON_REALTIME_SECRET", "").strip())
+
+FUNCTION_SUFFIX = os.environ.get("NEON_FUNCTION_HOST_SUFFIX", "").strip().lstrip(".")
+BRANCH_ID = os.environ.get("NEON_BRANCH_ID", "").strip()
+
+
+STORAGE_MAX_BYTES = 25 * 1024 * 1024   # per upload
+
+
+def _s3():
+    import boto3  # imported lazily: only the storage routes need it
+
+    return boto3.client(
+        "s3",
+        endpoint_url=S3_ENDPOINT,
+        aws_access_key_id=S3_KEY,
+        aws_secret_access_key=S3_SECRET,
+        region_name=S3_REGION,
+    )
+
+
+def function_url(slug: str) -> str:
+    """Public URL of a deployed Neon Function on this branch."""
+    if not (FUNCTION_SUFFIX and BRANCH_ID):
+        return ""
+    return f"https://{BRANCH_ID}-{slug}.{FUNCTION_SUFFIX}/"
 
 SYSTEM_PROMPT = (
     "You are TESSERACT, a helpful, accurate assistant. "
@@ -1018,6 +1119,7 @@ def health():
         "search": [name for name, _ in SEARCH_PROVIDERS],
         "embeddings": getattr(EMBEDDER, "name", ""),
         "database": HISTORY.enabled,
+        "accounts": ACCOUNTS.enabled,
         "token_required": bool(TOKEN),
         "streaming": True,
     }
@@ -1280,6 +1382,281 @@ class _HistoryStore:
 HISTORY = _HistoryStore(DATABASE_URL)
 
 
+# ----------------------------------------------------------------------------
+# 8b2. Accounts: user ID + password, and the history each one owns
+# ----------------------------------------------------------------------------
+class _UsernameTaken(Exception):
+    """The user ID is already registered."""
+
+
+def _new_account_id() -> str:
+    return "acct_" + secrets.token_hex(8)
+
+
+def _hash_password(password: str) -> str:
+    """PBKDF2-HMAC-SHA256 with a per-account salt; the password is not kept."""
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, PBKDF2_ITERATIONS)
+    return "pbkdf2_sha256${}${}${}".format(
+        PBKDF2_ITERATIONS,
+        base64.b64encode(salt).decode("ascii"),
+        base64.b64encode(digest).decode("ascii"),
+    )
+
+
+def _verify_password(password: str, stored: str) -> bool:
+    try:
+        scheme, iterations, salt_b64, digest_b64 = (stored or "").split("$")
+        if scheme != "pbkdf2_sha256":
+            return False
+        salt = base64.b64decode(salt_b64)
+        expected = base64.b64decode(digest_b64)
+        actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, int(iterations))
+    except Exception:
+        return False
+    return hmac.compare_digest(actual, expected)
+
+
+def _token_hash(token: str) -> str:
+    """Only the hash is stored, so a database dump cannot replay sessions."""
+    return hashlib.sha256((token or "").encode("utf-8")).hexdigest()
+
+
+def _password_problem(password: str) -> str:
+    if len(password or "") < ACCOUNT_PASSWORD_MIN:
+        return f"Use at least {ACCOUNT_PASSWORD_MIN} characters"
+    if len(password or "") > ACCOUNT_PASSWORD_MAX:
+        return f"Use at most {ACCOUNT_PASSWORD_MAX} characters"
+    return ""
+
+
+class _AccountStore:
+    """Accounts, sign-in tokens and per-account chat history.
+
+    History rows are keyed by (account_id, thread id), so two accounts may use
+    the same thread id without seeing each other's chats. Connections are
+    opened per call for the same reason as _HistoryStore.
+    """
+
+    def __init__(self, url: str):
+        self.url = url
+        self._lock = threading.Lock()   # one connection at a time, never shared
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.url)
+
+    def _connect(self):
+        import psycopg  # imported lazily: not needed when no database is set
+
+        return psycopg.connect(self.url, connect_timeout=HISTORY_TIMEOUT_SEC)
+
+    def _schema(self, conn) -> None:
+        conn.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS {ACCOUNT_TABLE} (
+                id             text PRIMARY KEY,
+                username       text   NOT NULL,
+                username_lower text   NOT NULL UNIQUE,
+                password_hash  text   NOT NULL,
+                created_at     bigint NOT NULL DEFAULT 0
+            )
+            """
+        )
+        conn.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS {ACCOUNT_TOKEN_TABLE} (
+                token_hash text PRIMARY KEY,
+                account_id text   NOT NULL REFERENCES {ACCOUNT_TABLE}(id) ON DELETE CASCADE,
+                created_at bigint NOT NULL DEFAULT 0,
+                expires_at bigint NOT NULL DEFAULT 0
+            )
+            """
+        )
+        conn.execute(
+            f"CREATE INDEX IF NOT EXISTS {ACCOUNT_TOKEN_TABLE}_account_idx"
+            f" ON {ACCOUNT_TOKEN_TABLE} (account_id)"
+        )
+        conn.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS {ACCOUNT_HISTORY_TABLE} (
+                account_id text   NOT NULL,
+                id         text   NOT NULL,
+                title      text   NOT NULL DEFAULT '',
+                updated_at bigint NOT NULL DEFAULT 0,
+                payload    jsonb  NOT NULL,
+                PRIMARY KEY (account_id, id)
+            )
+            """
+        )
+        conn.execute(
+            f"CREATE INDEX IF NOT EXISTS {ACCOUNT_HISTORY_TABLE}_updated_idx"
+            f" ON {ACCOUNT_HISTORY_TABLE} (account_id, updated_at DESC)"
+        )
+
+    def create(self, username: str, password: str) -> dict:
+        """Create one account; raises _UsernameTaken when the ID is used."""
+        account_id, now = _new_account_id(), int(time.time())
+        hashed = _hash_password(password)
+        with self._lock, self._connect() as conn:
+            self._schema(conn)
+            taken = conn.execute(
+                f"SELECT 1 FROM {ACCOUNT_TABLE} WHERE username_lower = %s",
+                (username.lower(),),
+            ).fetchone()
+            if taken:
+                raise _UsernameTaken()
+            conn.execute(
+                f"INSERT INTO {ACCOUNT_TABLE}"
+                " (id, username, username_lower, password_hash, created_at)"
+                " VALUES (%s, %s, %s, %s, %s)",
+                (account_id, username, username.lower(), hashed, now),
+            )
+        return {"id": account_id, "username": username}
+
+    def authenticate(self, username: str, password: str) -> Optional[dict]:
+        with self._lock, self._connect() as conn:
+            self._schema(conn)
+            row = conn.execute(
+                f"SELECT id, username, password_hash FROM {ACCOUNT_TABLE}"
+                " WHERE username_lower = %s",
+                (username.lower(),),
+            ).fetchone()
+        if not row or not _verify_password(password, row[2]):
+            return None
+        return {"id": row[0], "username": row[1]}
+
+    def issue_token(self, account_id: str) -> str:
+        token, now = secrets.token_urlsafe(32), int(time.time())
+        with self._lock, self._connect() as conn:
+            self._schema(conn)
+            conn.execute(
+                f"DELETE FROM {ACCOUNT_TOKEN_TABLE} WHERE expires_at < %s", (now,)
+            )
+            conn.execute(
+                f"INSERT INTO {ACCOUNT_TOKEN_TABLE}"
+                " (token_hash, account_id, created_at, expires_at) VALUES (%s, %s, %s, %s)",
+                (_token_hash(token), account_id, now, now + ACCOUNT_TOKEN_DAYS * 86400),
+            )
+        return token
+
+    def account_for_token(self, token: str) -> Optional[dict]:
+        if not token:
+            return None
+        with self._lock, self._connect() as conn:
+            self._schema(conn)
+            row = conn.execute(
+                f"SELECT a.id, a.username FROM {ACCOUNT_TOKEN_TABLE} t"
+                f" JOIN {ACCOUNT_TABLE} a ON a.id = t.account_id"
+                " WHERE t.token_hash = %s AND t.expires_at > %s",
+                (_token_hash(token), int(time.time())),
+            ).fetchone()
+        return {"id": row[0], "username": row[1]} if row else None
+
+    def revoke_token(self, token: str) -> None:
+        if not token:
+            return
+        with self._lock, self._connect() as conn:
+            self._schema(conn)
+            conn.execute(
+                f"DELETE FROM {ACCOUNT_TOKEN_TABLE} WHERE token_hash = %s",
+                (_token_hash(token),),
+            )
+
+    def list_sessions(self, account_id: str) -> List[dict]:
+        with self._lock, self._connect() as conn:
+            self._schema(conn)
+            rows = conn.execute(
+                f"SELECT payload FROM {ACCOUNT_HISTORY_TABLE}"
+                " WHERE account_id = %s ORDER BY updated_at DESC",
+                (account_id,),
+            ).fetchall()
+        return [row[0] for row in rows]
+
+    def replace_sessions(self, account_id: str, sessions: List[dict]) -> int:
+        """Upsert every thread and drop the ones this account deleted."""
+        ids = [str(item["id"]) for item in sessions]
+        with self._lock, self._connect() as conn:
+            self._schema(conn)
+            for item in sessions:
+                conn.execute(
+                    f"INSERT INTO {ACCOUNT_HISTORY_TABLE}"
+                    " (account_id, id, title, updated_at, payload)"
+                    " VALUES (%s, %s, %s, %s, %s::jsonb)"
+                    " ON CONFLICT (account_id, id) DO UPDATE SET title = EXCLUDED.title,"
+                    " updated_at = EXCLUDED.updated_at, payload = EXCLUDED.payload",
+                    (
+                        account_id,
+                        str(item["id"]),
+                        str(item.get("title") or ""),
+                        int(item.get("updatedAt") or 0),
+                        json.dumps(item),
+                    ),
+                )
+            conn.execute(
+                f"DELETE FROM {ACCOUNT_HISTORY_TABLE}"
+                " WHERE account_id = %s AND NOT (id = ANY(%s))",
+                (account_id, ids),
+            )
+        return len(sessions)
+
+
+ACCOUNTS = _AccountStore(DATABASE_URL)
+_LOGIN_FAILS: dict = {}
+_LOGIN_LOCK = threading.Lock()
+
+
+def _throttled(username: str) -> bool:
+    now = time.time()
+    with _LOGIN_LOCK:
+        hits = [t for t in _LOGIN_FAILS.get(username, []) if now - t < ACCOUNT_FAIL_WINDOW]
+        _LOGIN_FAILS[username] = hits
+        return len(hits) >= ACCOUNT_FAIL_LIMIT
+
+
+def _note_login_failure(username: str) -> None:
+    with _LOGIN_LOCK:
+        _LOGIN_FAILS.setdefault(username, []).append(time.time())
+
+
+def _clear_login_failures(username: str) -> None:
+    with _LOGIN_LOCK:
+        _LOGIN_FAILS.pop(username, None)
+
+
+def _bearer_token(authorization: str) -> str:
+    scheme, _, token = (authorization or "").strip().partition(" ")
+    return token.strip() if scheme.lower() == "bearer" else ""
+
+
+def optional_account(authorization: str = Header(default="")) -> Optional[dict]:
+    """The signed-in account, or None for a guest.
+
+    A token that is present but no longer valid is a 401: quietly treating it
+    as a guest would let a signed-out client read the shared guest history.
+    """
+    token = _bearer_token(authorization)
+    if not token:
+        return None
+    if not ACCOUNTS.enabled:
+        raise _history_disabled()
+    try:
+        account = ACCOUNTS.account_for_token(token)
+    except Exception as exc:
+        print(f"Account lookup failed: {type(exc).__name__}: {exc}", flush=True)
+        raise HTTPException(status_code=503, detail=f"Database unavailable ({type(exc).__name__})")
+    if not account:
+        raise HTTPException(status_code=401, detail="Signed out. Sign in again.")
+    return account
+
+
+def require_account(authorization: str = Header(default="")) -> dict:
+    account = optional_account(authorization)
+    if account is None:
+        raise HTTPException(status_code=401, detail="Sign in to continue")
+    return account
+
+
 class HistorySession(BaseModel):
     """One thread, as the app stores it. Anything extra is kept verbatim."""
 
@@ -1301,9 +1678,51 @@ def _history_disabled() -> HTTPException:
     )
 
 
+def _history_payload(req: HistoryRequest) -> List[dict]:
+    """Validate one save and return its threads as plain dicts."""
+    if len(req.sessions) > HISTORY_MAX_SESSIONS:
+        raise HTTPException(
+            status_code=413, detail=f"At most {HISTORY_MAX_SESSIONS} threads per save"
+        )
+    sessions = [item.model_dump() for item in req.sessions]
+    if len(json.dumps(sessions).encode("utf-8")) > HISTORY_MAX_BYTES:
+        raise HTTPException(
+            status_code=413, detail=f"History over {HISTORY_MAX_BYTES // 1024} KB"
+        )
+    return sessions
+
+
+def _account_history(account: dict, sessions: Optional[List[dict]] = None) -> dict:
+    """Read this account's threads, or replace them when sessions is given."""
+    if not ACCOUNTS.enabled:
+        raise _history_disabled()
+    try:
+        if sessions is None:
+            return {
+                "database": True,
+                "account": account["username"],
+                "sessions": ACCOUNTS.list_sessions(account["id"]),
+            }
+        saved = ACCOUNTS.replace_sessions(account["id"], sessions)
+    except Exception as exc:
+        action = "read" if sessions is None else "write"
+        print(f"Account history {action} failed: {type(exc).__name__}: {exc}", flush=True)
+        raise HTTPException(status_code=503, detail=f"Database unavailable ({type(exc).__name__})")
+    return {"database": True, "account": account["username"], "saved": saved}
+
+
 @app.get("/history")
-def get_history(_: None = Depends(require_token)):
-    """Every stored chat thread, newest first. 503 when no database is set."""
+def get_history(
+    account: Optional[dict] = Depends(optional_account),
+    _: None = Depends(require_token),
+):
+    """Every stored chat thread, newest first. 503 when no database is set.
+
+    Signed in, the list holds only that account's threads. A guest still gets
+    the shared list, so the app works before anyone creates an account.
+    """
+    if account is not None:
+        return _account_history(account)
     if not HISTORY.enabled:
         raise _history_disabled()
     try:
@@ -1314,25 +1733,292 @@ def get_history(_: None = Depends(require_token)):
 
 
 @app.put("/history")
-def put_history(req: HistoryRequest, _: None = Depends(require_token)):
+def put_history(
+    req: HistoryRequest,
+    account: Optional[dict] = Depends(optional_account),
+    _: None = Depends(require_token),
+):
     """Replace the stored threads with this list; the app saves its whole state."""
+    sessions = _history_payload(req)
+    if account is not None:
+        return _account_history(account, sessions)
     if not HISTORY.enabled:
         raise _history_disabled()
-    if len(req.sessions) > HISTORY_MAX_SESSIONS:
-        raise HTTPException(
-            status_code=413, detail=f"At most {HISTORY_MAX_SESSIONS} threads per save"
-        )
-    sessions = [item.model_dump() for item in req.sessions]
-    if len(json.dumps(sessions).encode("utf-8")) > HISTORY_MAX_BYTES:
-        raise HTTPException(
-            status_code=413, detail=f"History over {HISTORY_MAX_BYTES // 1024} KB"
-        )
     try:
         saved = HISTORY.replace_sessions(sessions)
     except Exception as exc:
         print(f"History write failed: {type(exc).__name__}: {exc}", flush=True)
         raise HTTPException(status_code=503, detail=f"Database unavailable ({type(exc).__name__})")
     return {"database": True, "saved": saved}
+
+
+# ----------------------------------------------------------------------------
+# 8d. Sign up, sign in, sign out
+# ----------------------------------------------------------------------------
+class AccountRequest(BaseModel):
+    username: str = Field(min_length=3, max_length=32)
+    password: str = Field(min_length=1, max_length=ACCOUNT_PASSWORD_MAX)
+
+
+class AccountInfo(BaseModel):
+    id: str
+    username: str
+
+
+class AuthResponse(BaseModel):
+    account: AccountInfo
+    token: str
+
+
+@app.post("/auth/signup", response_model=AuthResponse, status_code=201)
+def signup(req: AccountRequest):
+    """Create one account, then sign it in. The user ID is unique, ignoring case."""
+    if not ACCOUNTS.enabled:
+        raise _history_disabled()
+    username = (req.username or "").strip()
+    if not ACCOUNT_USERNAME_RE.match(username):
+        raise HTTPException(
+            status_code=422,
+            detail="Use 3-32 letters, numbers, dots, dashes or underscores",
+        )
+    problem = _password_problem(req.password)
+    if problem:
+        raise HTTPException(status_code=422, detail=problem)
+    try:
+        account = ACCOUNTS.create(username, req.password)
+        token = ACCOUNTS.issue_token(account["id"])
+    except _UsernameTaken:
+        raise HTTPException(status_code=409, detail="That user ID is already taken")
+    except Exception as exc:
+        print(f"Signup failed: {type(exc).__name__}: {exc}", flush=True)
+        raise HTTPException(status_code=503, detail=f"Database unavailable ({type(exc).__name__})")
+    return {"account": account, "token": token}
+
+
+@app.post("/auth/login", response_model=AuthResponse)
+def login(req: AccountRequest):
+    """Sign in with a user ID and password; the reply carries a bearer token."""
+    if not ACCOUNTS.enabled:
+        raise _history_disabled()
+    username = (req.username or "").strip()
+    key = username.lower()
+    if _throttled(key):
+        raise HTTPException(
+            status_code=429, detail="Too many attempts. Try again in a few minutes."
+        )
+    try:
+        account = ACCOUNTS.authenticate(username, req.password)
+        if not account:
+            _note_login_failure(key)
+            raise HTTPException(status_code=401, detail="Wrong user ID or password")
+        _clear_login_failures(key)
+        token = ACCOUNTS.issue_token(account["id"])
+    except HTTPException:
+        raise
+    except Exception as exc:
+        print(f"Login failed: {type(exc).__name__}: {exc}", flush=True)
+        raise HTTPException(status_code=503, detail=f"Database unavailable ({type(exc).__name__})")
+    return {"account": account, "token": token}
+
+
+@app.get("/auth/me", response_model=AccountInfo)
+def whoami(account: dict = Depends(require_account)):
+    """Which account the bearer token belongs to."""
+    return account
+
+
+@app.post("/auth/logout")
+def logout(
+    account: dict = Depends(require_account),
+    authorization: str = Header(default=""),
+):
+    """Revoke this token. Other devices stay signed in."""
+    try:
+        ACCOUNTS.revoke_token(_bearer_token(authorization))
+    except Exception as exc:
+        print(f"Logout failed: {type(exc).__name__}: {exc}", flush=True)
+        raise HTTPException(status_code=503, detail=f"Database unavailable ({type(exc).__name__})")
+    return {"signed_out": True, "account": account["username"]}
+
+
+# ----------------------------------------------------------------------------
+# 8c. Other Neon services, server-side only
+# ----------------------------------------------------------------------------
+class StorageUpload(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    content_base64: str
+    content_type: str = "application/octet-stream"
+
+
+class AiRequest(BaseModel):
+    prompt: str = Field(min_length=1, max_length=8000)
+    model: str = ""
+    max_tokens: int = Field(default=256, ge=1, le=2048)
+
+
+def _service_missing(what: str) -> HTTPException:
+    return HTTPException(status_code=503, detail=f"{what} is not configured")
+
+
+def _safe_key(name: str) -> str:
+    """A storage key that cannot climb out of the bucket or look absolute."""
+    keep = re.sub(r"[^A-Za-z0-9._/-]+", "-", name or "").strip()
+    keep = keep.lstrip("./").strip("/")   # no ../, no leading slash
+    return keep[:200] or "file"
+
+
+@app.get("/services")
+def services():
+    """Which Neon services this process can use. URLs only, never credentials."""
+    return {
+        "postgres": {"ready": bool(DATABASE_URL)},
+        "accounts": {"ready": ACCOUNTS.enabled},
+        "storage": {"ready": STORAGE_READY, "bucket": S3_BUCKET, "endpoint": S3_ENDPOINT},
+        "functions": {"hello": function_url("hello")},
+        "ai_gateway": {"ready": AI_GATEWAY_READY, "url": AI_GATEWAY_URL},
+        "auth": {"base_url": AUTH_BASE_URL, "jwks_url": AUTH_JWKS_URL},
+        "realtime": {"ready": REALTIME_READY, "url": REALTIME_URL},
+    }
+
+
+@app.post("/storage/upload")
+def storage_upload(req: StorageUpload, _: None = Depends(require_token)):
+    """Put one attachment into the branch's object-storage bucket."""
+    if not STORAGE_READY:
+        raise _service_missing("Object storage")
+    try:
+        body = base64.b64decode(req.content_base64, validate=True)
+    except Exception:
+        raise HTTPException(status_code=422, detail="content_base64 is not valid base64")
+    if not body:
+        raise HTTPException(status_code=422, detail="The file is empty")
+    if len(body) > STORAGE_MAX_BYTES:
+        raise HTTPException(status_code=413, detail=f"Files are limited to {STORAGE_MAX_BYTES // (1024 * 1024)} MB")
+    key = _safe_key(req.name)
+    try:
+        _s3().put_object(
+            Bucket=S3_BUCKET, Key=key, Body=body, ContentType=req.content_type or "application/octet-stream"
+        )
+    except Exception as exc:
+        print(f"Storage upload failed: {type(exc).__name__}: {exc}", flush=True)
+        raise HTTPException(status_code=502, detail=f"Storage upload failed ({type(exc).__name__})")
+    return {"bucket": S3_BUCKET, "key": key, "bytes": len(body)}
+
+
+@app.get("/storage/files")
+def storage_files(limit: int = 50, _: None = Depends(require_token)):
+    if not STORAGE_READY:
+        raise _service_missing("Object storage")
+    try:
+        listing = _s3().list_objects_v2(Bucket=S3_BUCKET, MaxKeys=max(1, min(limit, 200)))
+    except Exception as exc:
+        print(f"Storage list failed: {type(exc).__name__}: {exc}", flush=True)
+        raise HTTPException(status_code=502, detail=f"Storage list failed ({type(exc).__name__})")
+    return {
+        "bucket": S3_BUCKET,
+        "files": [
+            {
+                "key": item["Key"],
+                "bytes": item["Size"],
+                "modified": item["LastModified"].isoformat(),
+            }
+            for item in listing.get("Contents", [])
+        ],
+    }
+
+
+@app.get("/storage/file")
+def storage_file(key: str, _: None = Depends(require_token)):
+    if not STORAGE_READY:
+        raise _service_missing("Object storage")
+    try:
+        obj = _s3().get_object(Bucket=S3_BUCKET, Key=key)
+    except Exception as exc:
+        print(f"Storage read failed: {type(exc).__name__}: {exc}", flush=True)
+        raise HTTPException(status_code=404, detail=f"No such object ({type(exc).__name__})")
+
+    def chunks() -> Iterator[bytes]:
+        body = obj["Body"]
+        while True:
+            piece = body.read(64 * 1024)
+            if not piece:
+                break
+            yield piece
+
+    return StreamingResponse(
+        chunks(), media_type=obj.get("ContentType") or "application/octet-stream"
+    )
+
+
+@app.post("/functions/{slug}")
+def call_function(slug: str, _: None = Depends(require_token)):
+    """Call a deployed Neon Function through the backend, so the browser has no CORS issue."""
+    url = function_url(slug)
+    if not url:
+        raise _service_missing("Neon Functions")
+    try:
+        with urllib.request.urlopen(url, timeout=30) as resp:
+            return {
+                "slug": slug,
+                "status": resp.status,
+                "body": resp.read().decode("utf-8", "replace")[:2000],
+            }
+    except urllib.error.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"Function {slug} returned {exc.code}")
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Function {slug} unreachable ({type(exc).__name__})")
+
+
+def _gateway_headers() -> dict:
+    return {
+        "Authorization": f"Bearer {AI_GATEWAY_TOKEN}",
+        "Content-Type": "application/json",
+    }
+
+
+def _first_gateway_model() -> str:
+    """The account's first available model; the gateway needs an explicit id."""
+    request = urllib.request.Request(f"{AI_GATEWAY_URL}/v1/models", headers=_gateway_headers())
+    with urllib.request.urlopen(request, timeout=30) as resp:
+        listing = json.loads(resp.read().decode("utf-8"))
+    for item in listing.get("data", []):
+        if item.get("id"):
+            return str(item["id"])
+    return ""
+
+
+@app.post("/ai/generate")
+def ai_generate(req: AiRequest, _: None = Depends(require_token)):
+    """One OpenAI-compatible call through the Neon AI Gateway."""
+    if not AI_GATEWAY_READY:
+        raise _service_missing("AI Gateway")
+    model = req.model
+    if not model:
+        try:
+            model = _first_gateway_model()
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"AI Gateway model list failed ({type(exc).__name__})")
+        if not model:
+            raise HTTPException(status_code=502, detail="AI Gateway lists no models for this account")
+    payload = {
+        "model": model,
+        "messages": [{"role": "user", "content": req.prompt}],
+        "max_tokens": req.max_tokens,
+    }
+    request = urllib.request.Request(
+        f"{AI_GATEWAY_URL}/v1/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers=_gateway_headers(),
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=90) as resp:
+            return {"status": resp.status, "model": model, "reply": json.loads(resp.read().decode("utf-8"))}
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")[:400]
+        raise HTTPException(status_code=502, detail=f"AI Gateway returned {exc.code}: {detail}")
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"AI Gateway unreachable ({type(exc).__name__})")
 
 
 # ----------------------------------------------------------------------------

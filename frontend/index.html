@@ -99,9 +99,9 @@
           <div class="account-card">
             <div class="account-meta">
               <div id="userEmailDisplay" class="account-name">Guest mode</div>
-              <div id="syncStatusDisplay" class="account-sub offline">Local storage</div>
+              <div id="syncStatusDisplay" class="account-sub offline">Sign in to save chats</div>
             </div>
-            <button type="button" id="authActionBtn" class="btn-sync">Sync</button>
+            <button type="button" id="authActionBtn" class="btn-sync">Sign in</button>
           </div>
 
           <nav class="legal-links" aria-label="Help and legal">
@@ -212,6 +212,44 @@
         <p class="composer-hint">Runs on your Colab GPU. Replies can be wrong, so check important work.</p>
       </footer>
     </main>
+  </div>
+
+  <div class="modal-backdrop" id="accountModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Your account</h3>
+        <button type="button" id="closeAccountModal" class="modal-close" aria-label="Close">&times;</button>
+      </div>
+      <p class="modal-desc">A user ID and password keep your chats under your own account. Each account has its own history.</p>
+      <input
+        type="text"
+        id="accountUsername"
+        class="modal-input"
+        placeholder="User ID"
+        autocomplete="username"
+        spellcheck="false"
+        autocapitalize="none"
+      />
+      <input
+        type="password"
+        id="accountPassword"
+        class="modal-input"
+        placeholder="Password (8+ characters)"
+        autocomplete="current-password"
+      />
+      <p id="accountModeNote" class="modal-note"></p>
+      <div class="modal-actions">
+        <button type="button" id="accountSubmitBtn" class="btn-primary">Sign in</button>
+        <button type="button" id="accountModeBtn" class="btn-secondary">Create an account</button>
+      </div>
+      <div id="accountError" class="auth-error" role="alert"></div>
+      <p class="modal-legal">
+        Passwords are hashed on the TESSERACT backend, never stored as typed. Chats saved while signed in belong to
+        this account. By continuing you agree to the <a href="./terms.html">Terms &amp; Conditions</a> and
+        <a href="./privacy.html">Privacy Policy</a>.
+      </p>
+      <button type="button" id="openFirebaseModalBtn" class="auth-link">Cloud sync with Firebase instead</button>
+    </div>
   </div>
 
   <div class="modal-backdrop" id="authModal">

@@ -90,6 +90,7 @@ function forgetLoadedConfig() {
 const STORAGE_KEY = "tesseract_ui_v3_sessions";
 const URL_KEY = "tesseract_ui_v3_tunnel";
 const TOKEN_KEY = "tesseract_ui_v3_token";
+const ACCOUNT_KEY = "tesseract_ui_v3_account";
 const ACCENT_KEY = "tesseract_accent";
 const CLOUD_MIGRATION_KEY = MIGRATION_KEY;
 const HISTORY_SAVE_MS = 1200;   // the app writes on every turn; batch the database saves
@@ -106,7 +107,10 @@ function getAccessToken() {
 
 function requestHeaders(extra = {}) {
   const token = getAccessToken();
-  return token ? { ...extra, "X-TESSERACT-Token": token } : { ...extra };
+  const headers = token ? { ...extra, "X-TESSERACT-Token": token } : { ...extra };
+  // Signed in, every backend call is identified by this account's token.
+  if (appState.account?.token) headers.Authorization = `Bearer ${appState.account.token}`;
+  return headers;
 }
 
 function showNotice(message, ms = 3200) {
@@ -222,6 +226,7 @@ function safeCreateShader(gl, type, source) {
 
 const appState = {
   user: null,
+  account: null,
   sessions: [],
   currentId: null,
   isGenerating: false,
@@ -1841,14 +1846,14 @@ function closeDrawer() {
 
 function saveLocalSessions() {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(appState.sessions));
+    localStorage.setItem(sessionStorageKey(), JSON.stringify(appState.sessions));
   } catch {
     while (appState.sessions.length > 1) {
       const idx = appState.sessions.findIndex(s => s.id !== appState.currentId);
       if (idx === -1) break;
       appState.sessions.splice(idx, 1);
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(appState.sessions));
+        localStorage.setItem(sessionStorageKey(), JSON.stringify(appState.sessions));
         return;
       } catch {}
     }
@@ -1906,6 +1911,16 @@ async function pullHistory() {
   let remote = [];
   try {
     const res = await fetchWithTimeout(`${base}/history`, 8000, { headers: requestHeaders() });
+    if (res.status === 401 && appState.account) {
+      // The stored token expired or was revoked: drop it, don't pretend.
+      appState.account = null;
+      saveStoredAccount(null);
+      historyPulled = true;
+      renderAccountState();
+      loadLocal();
+      showNotice("Session expired — sign in again", 5000);
+      return;
+    }
     if (res.status === 503) {
       historyDatabase = false;
       return;
@@ -1976,7 +1991,7 @@ function createNewSession() {
 
 function loadLocal() {
   try {
-    appState.sessions = JSON.parse(localStorage.getItem(STORAGE_KEY)) || [];
+    appState.sessions = JSON.parse(localStorage.getItem(sessionStorageKey())) || [];
   } catch {
     appState.sessions = [];
   }
@@ -1990,7 +2005,7 @@ function loadLocal() {
 
 function storedLocalSessions() {
   try {
-    const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY));
+    const parsed = JSON.parse(localStorage.getItem(sessionStorageKey()));
     return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
@@ -2064,6 +2079,190 @@ function listenToFirestore(uid) {
       renderMessages();
     }
   });
+}
+
+/* ---------- TESSERACT accounts: user ID + password, per-account chats ---------- */
+let accountMode = "login";   // "login" | "signup"
+
+/** Chats live under the signed-in account, so two accounts never share them. */
+function sessionStorageKey() {
+  return appState.account ? `${STORAGE_KEY}:${appState.account.id}` : STORAGE_KEY;
+}
+
+function loadStoredAccount() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(ACCOUNT_KEY) || "null");
+    if (!parsed || !parsed.id || !parsed.username || !parsed.token) return null;
+    return { id: String(parsed.id), username: String(parsed.username), token: String(parsed.token) };
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredAccount(account) {
+  try {
+    if (account) localStorage.setItem(ACCOUNT_KEY, JSON.stringify(account));
+    else localStorage.removeItem(ACCOUNT_KEY);
+  } catch {}
+}
+
+function setAccountError(text) {
+  const el = $("accountError");
+  if (el) el.textContent = text ? String(text) : "";
+}
+
+function accountBackendUrl() {
+  return normalizeTunnelUrl(appState.deployedTunnelUrl || $("tunnelUrl")?.value);
+}
+
+function accountErrorMessage(status, detail) {
+  if (status === 401) return "Wrong user ID or password";
+  if (status === 409) return "That user ID is already taken — sign in instead";
+  if (status === 429) return "Too many attempts. Wait a few minutes, then try again";
+  if (status === 503) return "The account database is not configured on the backend";
+  return typeof detail === "string" && detail ? detail : `Request failed (HTTP ${status})`;
+}
+
+/** One POST to the backend account routes, with readable failures. */
+async function accountPost(path, body, { token = "" } = {}) {
+  const base = accountBackendUrl();
+  if (!base) throw new Error("Connect your Colab tunnel first (sidebar → Connect).");
+  const headers = { "Content-Type": "application/json", ...requestHeaders() };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  let res;
+  try {
+    res = await fetchWithTimeout(`${base}${path}`, 12000, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body)
+    });
+  } catch {
+    throw new Error("The backend did not answer. Is the Colab cell still running?");
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(accountErrorMessage(res.status, data.detail));
+  return data;
+}
+
+function validateAccountCredentials(username, password, { creating }) {
+  const name = String(username || "").trim();
+  if (!/^[A-Za-z0-9._-]{3,32}$/.test(name)) {
+    throw new Error("User ID: 3-32 letters, numbers, dots, dashes or underscores");
+  }
+  if (String(password || "").length < (creating ? 8 : 1)) {
+    throw new Error(creating ? "Use a password of at least 8 characters" : "Type your password");
+  }
+  return { username: name, password: String(password) };
+}
+
+/** Adopt a signed-in account: its own local chats, then its stored chats. */
+async function activateAccount(account, token) {
+  appState.account = { id: String(account.id), username: String(account.username), token: String(token || "") };
+  saveStoredAccount(appState.account);
+  historyPulled = false;
+  appState.sessions = [];
+  appState.currentId = null;
+  renderAccountState();
+  loadLocal();
+  if (historyDatabase) {
+    await pullHistory().catch(err => console.warn("Account history:", err));
+  }
+  renderAccountState();
+}
+
+async function submitAccount() {
+  setAccountError("");
+  const creating = accountMode === "signup";
+  let creds;
+  try {
+    creds = validateAccountCredentials($("accountUsername")?.value, $("accountPassword")?.value, { creating });
+  } catch (err) {
+    setAccountError(err.message);
+    return;
+  }
+  const btn = $("accountSubmitBtn");
+  if (btn) btn.disabled = true;
+  try {
+    const data = await accountPost(creating ? "/auth/signup" : "/auth/login", creds);
+    if (!data || !data.account || !data.token) throw new Error("The backend sent an unexpected reply");
+    if ($("accountPassword")) $("accountPassword").value = "";
+    $("accountModal")?.classList.remove("open");
+    await activateAccount(data.account, data.token);
+    showNotice(creating ? `Account ${data.account.username} created` : `Signed in as ${data.account.username}`, 4000);
+  } catch (err) {
+    setAccountError(err.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function signOutAccount() {
+  const account = appState.account;
+  if (!account) return;
+  try {
+    await accountPost("/auth/logout", {}, { token: account.token });
+  } catch (err) {
+    // The local session still ends; the server token expires on its own.
+    console.warn("Sign out:", err);
+  }
+  appState.account = null;
+  saveStoredAccount(null);
+  historyPulled = false;
+  appState.sessions = [];
+  appState.currentId = null;
+  renderAccountState();
+  loadLocal();
+  showNotice("Signed out — chats are back in guest mode", 4000);
+}
+
+function renderAccountState() {
+  const account = appState.account;
+  const nameEl = $("userEmailDisplay");
+  const statusEl = $("syncStatusDisplay");
+  const btn = $("authActionBtn");
+  if (account) {
+    if (nameEl) nameEl.textContent = account.username;
+    if (statusEl) {
+      statusEl.textContent = historyDatabase ? "Account synced" : "Saved on this device";
+      statusEl.classList.toggle("offline", !historyDatabase);
+    }
+    if (btn) btn.textContent = "Log out";
+    return;
+  }
+  const firebase = appState.user;
+  if (nameEl) nameEl.textContent = firebase?.email || "Guest mode";
+  if (statusEl) {
+    statusEl.textContent = firebase ? "Cloud synced" : resolvedConfig ? "Sign in to sync" : "Local storage";
+    statusEl.classList.toggle("offline", !firebase);
+  }
+  if (btn) btn.textContent = firebase ? "Logout" : "Sign in";
+}
+
+function setAccountMode(mode) {
+  accountMode = mode === "signup" ? "signup" : "login";
+  const creating = accountMode === "signup";
+  if ($("accountSubmitBtn")) $("accountSubmitBtn").textContent = creating ? "Create account" : "Sign in";
+  if ($("accountModeBtn")) {
+    $("accountModeBtn").textContent = creating ? "I already have an account" : "Create an account";
+  }
+  if ($("accountModeNote")) {
+    $("accountModeNote").textContent = creating
+      ? "Pick a user ID and a password of 8+ characters. Your chats are saved under this account."
+      : "Sign in to load the chats saved under your account.";
+  }
+  const pw = $("accountPassword");
+  if (pw) pw.autocomplete = creating ? "new-password" : "current-password";
+  setAccountError("");
+}
+
+function openAccountModal(mode = "login") {
+  setAccountMode(mode);
+  const user = $("accountUsername");
+  if (user) {
+    user.value = appState.account?.username || "";
+    if (!user.value) setTimeout(() => user.focus(), 30);
+  }
+  $("accountModal")?.classList.add("open");
 }
 
 /* ---------- Firebase: config, accounts, cloud threads ---------- */
@@ -2143,9 +2342,7 @@ async function writeProfile(user) {
 async function applyAuthState(user) {
   appState.user = user;
   if (user) {
-    if ($("userEmailDisplay")) $("userEmailDisplay").textContent = user.email || "Signed in";
-    setSyncStatus("Cloud synced", true);
-    if ($("authActionBtn")) $("authActionBtn").textContent = "Logout";
+    renderAccountState();
     $("authModal")?.classList.remove("open");
     setAuthError("");
     await writeProfile(user);
@@ -2168,9 +2365,7 @@ async function applyAuthState(user) {
       unsubCloud();
       unsubCloud = null;
     }
-    if ($("userEmailDisplay")) $("userEmailDisplay").textContent = "Guest mode";
-    setSyncStatus(resolvedConfig ? "Sign in to sync" : "Local storage", false);
-    if ($("authActionBtn")) $("authActionBtn").textContent = "Sync";
+    renderAccountState();
     loadLocal();
   }
 }
@@ -2911,15 +3106,40 @@ function bindEvents() {
 
   if ($("authActionBtn")) {
     $("authActionBtn").onclick = async () => {
+      if (appState.account) {
+        await signOutAccount();
+        return;
+      }
       if (appState.user && auth && fbMod) {
         fbMod.signOut(auth).catch(err => showNotice(authErrorMessage(err)));
         return;
       }
+      openAccountModal();
+    };
+  }
+  if ($("closeAuthModal")) $("closeAuthModal").onclick = () => $("authModal")?.classList.remove("open");
+
+  if ($("closeAccountModal")) $("closeAccountModal").onclick = () => $("accountModal")?.classList.remove("open");
+  if ($("accountSubmitBtn")) $("accountSubmitBtn").onclick = () => submitAccount();
+  if ($("accountModeBtn")) {
+    $("accountModeBtn").onclick = () => setAccountMode(accountMode === "signup" ? "login" : "signup");
+  }
+  if ($("openFirebaseModalBtn")) {
+    $("openFirebaseModalBtn").onclick = async () => {
+      $("accountModal")?.classList.remove("open");
       $("authModal")?.classList.add("open");
       await prepareAuthModal();
     };
   }
-  if ($("closeAuthModal")) $("closeAuthModal").onclick = () => $("authModal")?.classList.remove("open");
+  ["accountUsername", "accountPassword"].forEach(id => {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener("keydown", e => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      submitAccount();
+    });
+  });
 
   if ($("saveFirebaseConfigBtn")) {
     $("saveFirebaseConfigBtn").onclick = async () => {
@@ -3160,6 +3380,8 @@ function init() {
       appState.deployedTunnelUrl = savedUrl;
     }
   }
+  appState.account = loadStoredAccount();
+  renderAccountState();
   closeDrawer();
   bindEvents();
 
