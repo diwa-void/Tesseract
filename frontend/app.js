@@ -1943,8 +1943,8 @@ async function pullHistory() {
       historyPulled = true;
       renderAccountState();
       loadLocal();
+        setAccountError("Session expired — sign in again");
       showLanding();
-      setAccountError("Session expired — sign in again");
       return;
     }
     if (res.status === 503) {
@@ -2201,7 +2201,6 @@ async function activateAccount(account, token) {
   }
   loadLocal();
   renderAccountState();
-  hideLanding();
 }
 
 /** Sign in or create the account from the landing card.  */
@@ -2222,6 +2221,7 @@ async function signOutAccount() {
   renderAccountState();
   loadLocal();
   showNotice("Signed out — chats are back in guest mode", 4000);
+  hideLanding();
 }
 
 
@@ -2251,44 +2251,6 @@ function renderAccountState() {
 }
 
 /** The landing card is the app's front door; this is what opens it. */
-function updateLandingHint() {
-  const hint = $("authLandingHint");
-  if (!hint) return;
-  hint.textContent = accountBackendUrl()
-    ? ""
-    : "No backend connected yet. Continue as a guest, then add your Tunnel URL in the sidebar to sign in.";
-}
-
-function showLanding() {
-  const landing = $("authLanding");
-  if (!landing) return;
-  landing.hidden = false;
-  document.body.classList.add("landing-open");
-  // The app is behind the card: keep Tab and clicks out of it.
-  const shell = document.querySelector(".app-shell");
-  if (shell) shell.inert = true;
-  const toggle = $("authRegToggle");
-  if (toggle) toggle.checked = false;
-  setAccountError("");
-  updateLandingHint();
-  syncLandingLogo();
-  destroyLogo?.setPaused?.(true);
-  setTimeout(() => $("authLoginUser")?.focus(), 60);
-}
-
-function hideLanding() {
-  const landing = $("authLanding");
-  if (landing) landing.hidden = true;
-  document.body.classList.remove("landing-open");
-  const shell = document.querySelector(".app-shell");
-  if (shell) shell.inert = false;
-  // Keep the canvas and its uploaded image: freeze it instead of rebuilding,
-  // and let the hero animate again now that it is visible.
-  destroyLandingLogo?.setPaused?.(true);
-  destroyLogo?.setPaused?.(false);
-  setAccountError("");
-}
-
 /* ---------- Firebase: config, accounts, cloud threads ---------- */
 const FIREBASE_SDK_VERSION = "10.14.1";
 const FIREBASE_SDK = {
@@ -2495,7 +2457,6 @@ async function checkBackendHealth(explicitUrl = "") {
     }
     historyDatabase = !!data.database;
     renderAccountState();
-    updateLandingHint();
     if (historyDatabase) pullHistory().catch(err => console.warn("Database sync:", err));
     return true;
   } catch (err) {
@@ -3424,10 +3385,6 @@ function init() {
   appState.account = loadStoredAccount();
   renderAccountState();
 
-  // Landing is the first-page for new and signed-out guests only. Once a user
-  // signs in (or continues as a guest) the card stays closed; sign-out brings
-  // it back, but re-opening on every load is not the behaviour any more.
-  if (!appState.account && !localStorage.getItem(ACCOUNT_KEY)) showLanding();
   closeDrawer();
   bindEvents();
 
@@ -3455,9 +3412,6 @@ function init() {
   }
 
   initTheme();
-  // Warm the landing mark once, in case it is ever needed again.
-  syncLandingLogo();
-
   startFirebase();
 
   if (appState.deployedTunnelUrl) checkBackendHealth(appState.deployedTunnelUrl);
