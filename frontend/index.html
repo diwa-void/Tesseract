@@ -222,10 +222,35 @@
   </div>
 
   <div class="modal-backdrop" id="authModal">
-    <div class="modal-card">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="authTitle">
       <div class="modal-head">
-        <h3>Cloud sync</h3>
+        <h3 id="authTitle">Your account</h3>
         <button type="button" id="closeAuthModal" class="modal-close" aria-label="Close">&times;</button>
+      </div>
+
+      <div id="accountPane">
+        <p class="modal-desc">A user ID and password keep your chats under your own account — signing in loads that account's history.</p>
+        <input
+          type="text"
+          id="accountId"
+          class="modal-input"
+          placeholder="User ID"
+          autocomplete="username"
+          spellcheck="false"
+        />
+        <input
+          type="password"
+          id="accountPassword"
+          class="modal-input"
+          placeholder="Password (8+ characters)"
+          autocomplete="current-password"
+        />
+        <div class="modal-actions">
+          <button type="button" id="accountSigninBtn" class="btn-primary">Sign in</button>
+          <button type="button" id="accountSignupBtn" class="btn-secondary">Create an account</button>
+        </div>
+        <p class="modal-legal">Passwords are hashed on the TESSERACT backend, never stored as typed. By continuing you agree to the <a href="./terms.html">Terms &amp; Conditions</a> and <a href="./privacy.html">Privacy Policy</a>.</p>
+        <button type="button" id="useFirebaseBtn" class="auth-link">Cloud sync with Firebase instead</button>
       </div>
 
       <div id="firebaseSetup" hidden>
@@ -250,6 +275,7 @@
 }"
         ></textarea>
         <button type="button" id="saveFirebaseConfigBtn" class="btn-primary btn-block">Connect Firebase</button>
+        <button type="button" class="auth-link use-account-link">Use a TESSERACT account instead</button>
       </div>
 
       <div id="authCredentials" hidden>
@@ -265,6 +291,7 @@
         <p class="modal-legal">Passwords are handled by Firebase Authentication; TESSERACT never stores them. By continuing you agree to the <a href="./terms.html">Terms &amp; Conditions</a> and <a href="./privacy.html">Privacy Policy</a>.</p>
         <button type="button" id="downloadFirebaseConfigBtn" class="auth-link">Save firebase-config.js for my other devices</button>
         <button type="button" id="changeFirebaseProjectBtn" class="auth-link">Use a different project</button>
+        <button type="button" class="auth-link use-account-link">Use a TESSERACT account instead</button>
       </div>
 
       <div id="authError" class="auth-error" role="alert"></div>

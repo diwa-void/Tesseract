@@ -1284,11 +1284,15 @@ aside.sidebar.open {
   justify-content: center;
   z-index: 120;
   padding: 20px;
+  overflow-y: auto;
 }
 .modal-backdrop.open { display: flex; }
 .modal-card {
   width: 100%;
   max-width: 380px;
+  /* Auto margins keep the card centred, and let a tall card scroll instead of
+     clipping its top on a short screen. */
+  margin-block: auto;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--r-xl);
@@ -1359,8 +1363,9 @@ aside.sidebar.open {
 }
 .auth-link:hover { color: var(--accent); }
 
-/* The Sync dialog swaps its setup and sign-in halves, so hidden must win over
-   the flex layout used for each half. */
+/* The Sync dialog swaps its account, setup and sign-in halves, so hidden must
+   win over the flex layout used for each half. */
+#accountPane,
 #firebaseSetup,
 #authCredentials { display: flex; flex-direction: column; gap: 10px; }
 [hidden] { display: none !important; }

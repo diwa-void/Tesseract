@@ -2400,13 +2400,23 @@ async function startFirebase() {
   return true;
 }
 
+/** The Sync dialog has three halves: TESSERACT accounts, the Firebase setup
+  box and the Firebase sign-in form. Only one is on screen at a time. */
+function showAuthPane(pane) {
+  const title = $("authTitle");
+  if (title) title.textContent = pane === "account" ? "Your account" : "Cloud sync";
+  const panes = { account: $("accountPane"), "firebase-setup": $("firebaseSetup"), "firebase-auth": $("authCredentials") };
+  Object.entries(panes).forEach(([name, el]) => {
+    if (el) el.hidden = name !== pane;
+  });
+  setAuthError("");
+  const firstField = pane === "account" ? $("accountId") : pane === "firebase-auth" ? $("authEmail") : $("firebaseConfigInput");
+  firstField?.focus();
+}
+
 async function prepareAuthModal() {
   const config = await loadActiveConfig();
-  const setup = $("firebaseSetup");
-  const credentials = $("authCredentials");
-  if (setup) setup.hidden = !!config;
-  if (credentials) credentials.hidden = !config;
-  setAuthError("");
+  showAuthPane(config ? "firebase-auth" : "firebase-setup");
   const note = $("firebaseProjectNote");
   if (note) {
     note.textContent = config
@@ -3106,10 +3116,56 @@ function bindEvents() {
         return;
       }
       $("authModal")?.classList.add("open");
-      await prepareAuthModal();
+      showAuthPane("account");
     };
   }
   if ($("closeAuthModal")) $("closeAuthModal").onclick = () => $("authModal")?.classList.remove("open");
+
+  // TESSERACT accounts: a user ID and password held by the backend.
+  const submitAccount = async creating => {
+    setAuthError("");
+    let creds;
+    try {
+      creds = validateAccountCredentials($("accountId")?.value, $("accountPassword")?.value, { creating });
+    } catch (err) {
+      setAuthError(err.message);
+      return;
+    }
+    const buttons = [$("accountSigninBtn"), $("accountSignupBtn")].filter(Boolean);
+    buttons.forEach(btn => { btn.disabled = true; });
+    try {
+      const data = await accountPost(creating ? "/auth/signup" : "/auth/login", creds);
+      if ($("accountPassword")) $("accountPassword").value = "";
+      await activateAccount(data.account || {}, data.token);
+      $("authModal")?.classList.remove("open");
+      const who = appState.account?.username || creds.username;
+      showNotice(creating ? `Account created — signed in as ${who}` : `Signed in as ${who}`, 4000);
+    } catch (err) {
+      setAuthError(err.message);
+    } finally {
+      buttons.forEach(btn => { btn.disabled = false; });
+    }
+  };
+  if ($("accountSigninBtn")) $("accountSigninBtn").onclick = () => submitAccount(false);
+  if ($("accountSignupBtn")) $("accountSignupBtn").onclick = () => submitAccount(true);
+  ["accountId", "accountPassword"].forEach(id => {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener("keydown", e => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      submitAccount(false);
+    });
+  });
+  // A dialog with no visible dismiss other than its ×: the backdrop and Escape
+  // close it, the way every other overlay in the app behaves.
+  $("authModal")?.addEventListener("click", e => {
+    if (e.target === e.currentTarget) $("authModal").classList.remove("open");
+  });
+  if ($("useFirebaseBtn")) $("useFirebaseBtn").onclick = () => prepareAuthModal();
+  document.querySelectorAll(".use-account-link").forEach(btn => {
+    btn.onclick = () => showAuthPane("account");
+  });
 
   if ($("saveFirebaseConfigBtn")) {
     $("saveFirebaseConfigBtn").onclick = async () => {
@@ -3231,6 +3287,10 @@ function bindEvents() {
 
   document.addEventListener("keydown", e => {
     if (e.key !== "Escape") return;
+    if ($("authModal")?.classList.contains("open")) {
+      $("authModal").classList.remove("open");
+      return;
+    }
     if ($("sidebar")?.classList.contains("open")) closeDrawer();
   });
 
@@ -3335,7 +3395,7 @@ window.tesseractUI = {
   deployTunnelSignal,
   openAuthModal: async () => {
     $("authModal")?.classList.add("open");
-    await prepareAuthModal();
+    showAuthPane("account");
   },
   closeAuthModal: () => $("authModal")?.classList.remove("open")
 };
