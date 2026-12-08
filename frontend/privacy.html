@@ -38,7 +38,7 @@
       <p>TESSERACT saves the following in your browser so your session continues between visits:</p>
       <ul>
         <li>Chat history (messages, chat titles, attached file names, and the sources shown under replies) in local storage.</li>
-        <li>Text taken from documents you attach, split into short pieces, in your browser's IndexedDB. It is kept per chat and deleted when you delete that chat. It is not included in cloud sync.</li>
+        <li>Text taken from documents you attach, split into short pieces, and the numeric vectors used to search those pieces, in your browser's IndexedDB. It is kept per chat and deleted when you delete that chat. It is not included in cloud sync.</li>
         <li>The backend tunnel URL entered in the sidebar, and your light or dark theme choice.</li>
       </ul>
       <p>You can remove individual chats with the &times; button in the sidebar or clear all browser site data to wipe everything locally.</p>
@@ -47,7 +47,7 @@
       <p>When you send a message, TESSERACT sends a request to your configured tunnel URL containing:</p>
       <ul>
         <li>The last few messages of the active thread, shortened to fit the model.</li>
-        <li>If you attached documents to the chat: the few passages most relevant to your question (a few thousand characters at most), not the whole file. PDF, DOCX and text files are read inside your browser.</li>
+        <li>If you attached documents to the chat: the few passages most relevant to your question (a few thousand characters at most), not the whole file. PDF, DOCX and text files are read inside your browser. Each document is also sent once, in short pieces, to the <code>/embed</code> route so those passages can be found by meaning rather than by matching words.</li>
         <li>An attached image, as a base64 payload (one image per message).</li>
         <li>If Web search is on: up to 200 characters of your message, sent separately to the <code>/search</code> route, and the search results are then included in the prompt.</li>
         <li>The selected model key and token limit.</li>

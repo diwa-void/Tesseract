@@ -19,6 +19,9 @@ Optional environment knobs (set before running the cell):
                         X-TESSERACT-Token header (the app has a matching field)
   TESSERACT_TEXT_MODEL  text model id, default Qwen/Qwen2.5-3B-Instruct.
                         Set to "" to answer text with the vision model instead
+  TESSERACT_EMBED_MODEL sentence-embedding model used to index attached
+                        documents, default sentence-transformers/all-MiniLM-L6-v2.
+                        Set to "" to rank documents by keywords only
   TESSERACT_FAKE_MODEL  =1 skips the GPU and returns canned text (UI testing)
   TESSERACT_SKIP_LOAD   =1 imports the app without loading models or starting it
   PORT                  default 8000
@@ -97,6 +100,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import zlib
 from typing import Iterator, List, Optional
 
 import uvicorn
@@ -118,6 +122,15 @@ MAX_CONTEXT_CHARS = 7000       # oldest turns are dropped past this
 MAX_MESSAGE_CHARS = 4000       # per-message guard against a giant paste
 SEARCH_RESULTS = 4
 SEARCH_TTL_SEC = 600
+
+# Document retrieval. The app sends a document's chunks here once, keeps the
+# vectors itself, and embeds each question on the way in.
+EMBED_MODEL_ID = os.environ.get(
+    "TESSERACT_EMBED_MODEL", "sentence-transformers/all-MiniLM-L6-v2"
+).strip()
+EMBED_MAX_TEXTS = 64           # per request (the frontend sends 48)
+EMBED_MAX_CHARS = 4000         # per text
+EMBED_MAX_TOTAL = 64000        # per request, roughly one batch of chunks
 
 SYSTEM_PROMPT = (
     "You are TESSERACT, a helpful, accurate assistant. "
@@ -176,6 +189,16 @@ class SearchResponse(BaseModel):
     query: str
     provider: str
     results: List[SearchResult]
+
+
+class EmbedRequest(BaseModel):
+    texts: List[str] = Field(..., min_length=1, max_length=EMBED_MAX_TEXTS)
+
+
+class EmbedResponse(BaseModel):
+    model: str
+    dim: int
+    vectors: List[List[float]]
 
 
 def require_token(x_tesseract_token: str = Header(default="")) -> None:
@@ -874,7 +897,73 @@ class _Engine:
         return self.vision_name
 
 
+class _FakeEmbedder:
+    """Deterministic stand-in vectors so /embed works without a GPU."""
+
+    name = "fake-embed"
+    dim = 96
+
+    def encode(self, texts: List[str]) -> List[List[float]]:
+        out: List[List[float]] = []
+        for text in texts:
+            vector = [0.0] * self.dim
+            for word in re.findall(r"[a-z0-9_+#]{3,}", text.lower()):
+                vector[zlib.crc32(word.encode()) % self.dim] += 1.0
+            norm = sum(v * v for v in vector) ** 0.5
+            out.append([v / norm for v in vector] if norm else [1.0] + [0.0] * (self.dim - 1))
+        return out
+
+
+class _Embedder:
+    """Sentence embeddings from a small transformer, loaded on first use."""
+
+    name = EMBED_MODEL_ID or "disabled"
+
+    def __init__(self):
+        self.tokenizer = None
+        self.model = None
+        self.device = "cpu"
+        self._lock = threading.Lock()
+
+    def load(self) -> None:
+        with self._lock:
+            if self.model is not None:
+                return
+            if not EMBED_MODEL_ID:
+                raise RuntimeError("embeddings are disabled (TESSERACT_EMBED_MODEL is empty)")
+            import torch
+            from transformers import AutoModel, AutoTokenizer
+
+            self.device = "cuda" if torch.cuda.is_available() else "cpu"
+            print(f"Loading {EMBED_MODEL_ID} on {self.device}...", flush=True)
+            self.tokenizer = AutoTokenizer.from_pretrained(EMBED_MODEL_ID)
+            self.model = AutoModel.from_pretrained(EMBED_MODEL_ID).to(self.device)
+            self.model.eval()
+            print("Embeddings ready.", flush=True)
+
+    def encode(self, texts: List[str]) -> List[List[float]]:
+        self.load()
+        import torch
+
+        vectors: List[List[float]] = []
+        for start in range(0, len(texts), 16):
+            batch = texts[start:start + 16]
+            encoded = self.tokenizer(
+                batch, padding=True, truncation=True, max_length=256, return_tensors="pt"
+            ).to(self.device)
+            with torch.inference_mode():
+                hidden = self.model(**encoded).last_hidden_state
+            # Mean pooling over real tokens, then unit length, so a plain dot
+            # product on the client is the cosine similarity.
+            mask = encoded["attention_mask"].unsqueeze(-1).to(hidden.dtype)
+            pooled = (hidden * mask).sum(1) / mask.sum(1).clamp(min=1e-6)
+            pooled = torch.nn.functional.normalize(pooled, p=2, dim=1)
+            vectors.extend(pooled.float().cpu().tolist())
+        return vectors
+
+
 ENGINE = _FakeEngine() if FAKE_MODEL else _Engine()
+EMBEDDER = _FakeEmbedder() if FAKE_MODEL else _Embedder()
 
 
 def _load_models_if_needed():
@@ -905,6 +994,7 @@ def health():
         "vision": True,
         "cuda": cuda,
         "search": [name for name, _ in SEARCH_PROVIDERS],
+        "embeddings": getattr(EMBEDDER, "name", ""),
         "token_required": bool(TOKEN),
         "streaming": True,
     }
@@ -914,6 +1004,32 @@ def health():
 def search(q: str, limit: int = SEARCH_RESULTS, _: None = Depends(require_token)):
     provider, results = web_search(q, limit)
     return SearchResponse(query=q.strip(), provider=provider, results=results)
+
+
+@app.post("/embed", response_model=EmbedResponse)
+def embed(req: EmbedRequest, _: None = Depends(require_token)):
+    """Unit vectors for document chunks and questions, used for retrieval."""
+    texts = [(text or "").strip() for text in req.texts]
+    if any(not text for text in texts):
+        raise HTTPException(status_code=422, detail="Every text must be non-empty")
+    if any(len(text) > EMBED_MAX_CHARS for text in texts):
+        raise HTTPException(
+            status_code=413, detail=f"Each text must be at most {EMBED_MAX_CHARS} characters"
+        )
+    if sum(len(text) for text in texts) > EMBED_MAX_TOTAL:
+        raise HTTPException(
+            status_code=413, detail=f"A request may carry at most {EMBED_MAX_TOTAL} characters"
+        )
+    try:
+        vectors = EMBEDDER.encode(texts)
+    except Exception as exc:
+        # The app treats this as "no embeddings" and ranks by keywords instead.
+        raise HTTPException(status_code=503, detail=f"Embeddings unavailable ({type(exc).__name__})")
+    return EmbedResponse(
+        model=getattr(EMBEDDER, "name", ""),
+        dim=len(vectors[0]) if vectors else 0,
+        vectors=vectors,
+    )
 
 
 def _reply_stream(req: ChatRequest) -> Iterator[dict]:

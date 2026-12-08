@@ -11,6 +11,7 @@ import {
   threadsToUpload,
   validateCredentials
 } from "./cloud.js";
+import { chunkText, rankChunks } from "./retrieval.js";
 
 // Optional: paste your project's config here instead of using Sync → Connect
 // Firebase. Either way the app works; these placeholders keep cloud sync off so
@@ -1311,8 +1312,6 @@ const DOC_LIMITS = {
   imageBytes: 6 * 1024 * 1024,
   charsPerDoc: 300000
 };
-const CHUNK_SIZE = 900;
-const CHUNK_OVERLAP = 120;
 // Moondream2 has a short (~2k token) context, so everything injected into a prompt is capped.
 const DOC_CONTEXT_CHARS = 2400;
 const HISTORY_TURNS = 4;
@@ -1320,13 +1319,6 @@ const HISTORY_CHARS = 450;
 const DOCX_EXT = /\.docx$/i;
 const TEXT_EXT = /\.(txt|md|markdown|py|js|mjs|ts|tsx|jsx|c|cc|cpp|h|hpp|java|kt|go|rs|rb|php|cs|swift|sh|bash|html|htm|css|scss|json|jsonl|csv|tsv|sql|xml|yml|yaml|toml|ini|cfg|log|tex|r|ipynb)$/i;
 const GENERIC_DOC_RE = /\b(summari[sz]e|summary|overview|tl;?dr|analy[sz]e|review|main points?|key points?|attached|this (document|file|pdf|doc|paper|report|code|text|notes?)|the (document|file|pdf|doc|paper|report|notes?)|what('?s| is) (it|this) about)\b/i;
-const STOPWORDS = new Set((
-  "the and for with that this from are was were you your have has had not but can could would should what which when " +
-  "where who how why does did into about than then there their them they his her she him its our out all any one two " +
-  "use using used please tell give show make get let also just like more most some such only over under between each " +
-  "other these those been being will shall may might must file document doc pdf attached"
-).split(" "));
-
 const newDocId = () => `doc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 const clip = (s, n) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
 
@@ -1460,73 +1452,73 @@ function normalizeDocText(text) {
     .trim();
 }
 
-function chunkText(text, size = CHUNK_SIZE, overlap = CHUNK_OVERLAP) {
-  const chunks = [];
-  let i = 0;
-  while (i < text.length) {
-    let end = Math.min(i + size, text.length);
-    if (end < text.length) {
-      const from = i + Math.floor(size * 0.6);
-      const win = text.slice(from, end);
-      const brk = Math.max(win.lastIndexOf("\n\n"), win.lastIndexOf("\n"), win.lastIndexOf(". "));
-      if (brk > 0) end = from + brk + 1;
-    }
-    const piece = text.slice(i, end).trim();
-    if (piece) chunks.push(piece);
-    if (end >= text.length) break;
-    i = Math.max(end - overlap, i + 1);
+/* Documents are indexed the first time a question is asked: their chunks are
+   embedded on the user's own backend, so a question that shares no words with
+   the text can still find the right passage. Without embeddings (older backend,
+   no tunnel) ranking falls back to the keyword score alone. */
+const EMBED_BATCH = 48;
+const EMBED_TIMEOUT_MS = 15000;
+
+async function embedTexts(texts) {
+  if (!Array.isArray(texts) || !texts.length) return null;
+  const base = normalizeTunnelUrl(appState.deployedTunnelUrl || $("tunnelUrl")?.value);
+  if (!base) return null;
+  const vectors = [];
+  for (let i = 0; i < texts.length; i += EMBED_BATCH) {
+    const batch = texts.slice(i, i + EMBED_BATCH);
+    const res = await fetch(`${base}/embed`, {
+      method: "POST",
+      headers: requestHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ texts: batch }),
+      signal: AbortSignal.timeout(EMBED_TIMEOUT_MS)
+    });
+    if (!res.ok) throw new Error(`embed HTTP ${res.status}`);
+    const data = await res.json();
+    const got = Array.isArray(data?.vectors) ? data.vectors : [];
+    if (got.length !== batch.length) throw new Error("embedding count mismatch");
+    for (const vector of got) vectors.push(Float32Array.from(vector));
   }
-  return chunks;
+  return vectors;
 }
 
-const tokenize = s => (String(s).toLowerCase().match(/[\p{L}\p{N}_+#]{3,}/gu) || []).filter(w => !STOPWORDS.has(w));
+/* Embeds documents that have no vectors yet and writes them back, so each file
+   is indexed once. Any failure leaves the document on keyword search. */
+async function indexSessionDocs(sid, docs) {
+  const todo = docs.filter(d => Array.isArray(d.chunks) && d.chunks.length && !(d.vectors && d.vectors.length === d.chunks.length));
+  if (!todo.length) return;
+  try {
+    for (const doc of todo) {
+      const vectors = await embedTexts(doc.chunks);
+      if (!vectors) return;
+      doc.vectors = vectors;
+    }
+    await saveSessionDocs(sid, docs);
+  } catch {
+    /* no embeddings: keyword ranking still works */
+  }
+}
+
+async function questionVector(text) {
+  try {
+    const vectors = await embedTexts([clip(String(text || ""), 4000)]);
+    return vectors?.[0] || null;
+  } catch {
+    return null;
+  }
+}
 
 // Picks the chunks most relevant to the question, within a character budget.
-function retrieveDocContext(docs, query, budget, justAttached) {
-  const all = [];
-  docs.forEach((d, di) => d.chunks.forEach((text, ci) => all.push({ di, ci, name: d.name, text })));
-  if (!all.length) return { text: "", used: [] };
+function retrieveDocContext(docs, query, budget, justAttached, vector = null) {
+  const items = [];
+  docs.forEach((d, di) => (d.chunks || []).forEach((text, ci) => {
+    items.push({ di, ci, name: d.name, text, vector: d.vectors?.[ci] || null });
+  }));
+  if (!items.length) return { text: "", used: [] };
 
-  const df = new Map();
-  for (const c of all) {
-    c.words = new Map();
-    for (const w of tokenize(c.text)) c.words.set(w, (c.words.get(w) || 0) + 1);
-    for (const w of c.words.keys()) df.set(w, (df.get(w) || 0) + 1);
-  }
-  const terms = [...new Set(tokenize(query))];
-  for (const c of all) {
-    c.score = 0;
-    for (const w of terms) {
-      const tf = c.words.get(w);
-      if (tf) c.score += (1 + Math.log(tf)) * Math.log(1 + all.length / df.get(w));
-    }
-  }
-
-  let order = all.filter(c => c.score > 0).sort((a, b) => b.score - a.score);
-  if (!order.length) {
-    // Nothing matched. Only fall back to the start of the documents when the user is clearly
-    // talking about them (just attached, or "summarize this"); otherwise leave them out.
-    if (!justAttached && !GENERIC_DOC_RE.test(query)) return { text: "", used: [] };
-    order = [...all].sort((a, b) => a.ci - b.ci || a.di - b.di);
-  }
-
-  const chosen = [];
-  let used = 0;
-  for (const c of order) {
-    const cost = c.text.length + 8;
-    if (used + cost > budget) {
-      if (!chosen.length) {
-        chosen.push({ ...c, text: clip(c.text, budget - 8) });
-        used = budget;
-      }
-      continue;
-    }
-    chosen.push(c);
-    used += cost;
-    if (used >= budget - 120) break;
-  }
-
-  chosen.sort((a, b) => a.di - b.di || a.ci - b.ci);
+  // Nothing matched. Only fall back to the start of the documents when the user is clearly
+  // talking about them (just attached, or "summarize this"); otherwise leave them out.
+  const fallback = justAttached || GENERIC_DOC_RE.test(query);
+  const { chosen } = rankChunks(items, query, { budget, queryVector: vector, fallback });
   const names = [...new Set(chosen.map(c => c.name))];
   const text = names
     .map(n => `[${n}]\n${chosen.filter(c => c.name === n).map(c => c.text).join("\n…\n")}`)
@@ -2590,9 +2582,16 @@ async function sendMessage(rawText, opts = {}) {
     const docs = await getSessionDocs(sess.id);
     const asked = expandSlashCommand(userPrompt);
 
+    // Index anything the backend has not embedded yet, then embed the question,
+    // so ranking can use meaning as well as shared words.
+    await indexSessionDocs(sess.id, docs);
+    const embeddedQuery = docs.some(d => Array.isArray(d.vectors) && d.vectors.length)
+      ? await questionVector(userPrompt)
+      : null;
+
     // Web search is decided and performed by the backend; the stream reports it.
     const justAttached = newDocs.length > 0 || (retry && fileNames.length > 0);
-    const docCtx = retrieveDocContext(docs, userPrompt, DOC_CONTEXT_CHARS, justAttached);
+    const docCtx = retrieveDocContext(docs, userPrompt, DOC_CONTEXT_CHARS, justAttached, embeddedQuery);
     const payloadContent = buildPrompt({ question: asked, docText: docCtx.text });
     sources = docCtx.used.map(name => ({ title: name, doc: true }));
 

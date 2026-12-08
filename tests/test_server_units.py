@@ -495,3 +495,60 @@ class ImagePayloadTests(unittest.TestCase):
         ]
         payload = srv.build_chat_messages(messages, image="PIL")
         self.assertIsInstance(payload[1]["content"], str)
+
+
+class EmbedTests(unittest.TestCase):
+    """The /embed route with the stand-in embedder (TESSERACT_FAKE_MODEL=1)."""
+
+    def setUp(self):
+        from fastapi.testclient import TestClient
+
+        self.client = TestClient(srv.app)
+
+    def test_health_names_the_embedding_model(self):
+        self.assertEqual(self.client.get("/health").json()["embeddings"], "fake-embed")
+
+    def test_it_returns_one_unit_vector_per_text(self):
+        res = self.client.post("/embed", json={"texts": ["alpha beta", "gamma delta"]})
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertEqual(body["model"], "fake-embed")
+        self.assertEqual(body["dim"], srv.EMBEDDER.dim)
+        self.assertEqual(len(body["vectors"]), 2)
+        for vector in body["vectors"]:
+            self.assertEqual(len(vector), body["dim"])
+            self.assertAlmostEqual(sum(v * v for v in vector) ** 0.5, 1.0, places=6)
+
+    def test_embedding_is_stable_and_depends_on_the_text(self):
+        first = self.client.post("/embed", json={"texts": ["same words"]}).json()["vectors"]
+        again = self.client.post("/embed", json={"texts": ["same words"]}).json()["vectors"]
+        other = self.client.post("/embed", json={"texts": ["different words"]}).json()["vectors"]
+        self.assertEqual(first, again)
+        self.assertNotEqual(first, other)
+
+    def test_an_empty_text_is_rejected(self):
+        res = self.client.post("/embed", json={"texts": ["ok", "   "]})
+        self.assertEqual(res.status_code, 422)
+
+    def test_an_empty_request_is_rejected(self):
+        self.assertEqual(self.client.post("/embed", json={"texts": []}).status_code, 422)
+
+    def test_too_many_texts_are_rejected(self):
+        texts = ["x"] * (srv.EMBED_MAX_TEXTS + 1)
+        self.assertEqual(self.client.post("/embed", json={"texts": texts}).status_code, 422)
+
+    def test_a_text_over_the_limit_is_rejected(self):
+        texts = ["a" * (srv.EMBED_MAX_CHARS + 1)]
+        self.assertEqual(self.client.post("/embed", json={"texts": texts}).status_code, 413)
+
+    def test_a_request_over_the_total_limit_is_rejected(self):
+        texts = ["a" * srv.EMBED_MAX_CHARS] * (srv.EMBED_MAX_TOTAL // srv.EMBED_MAX_CHARS + 1)
+        self.assertEqual(self.client.post("/embed", json={"texts": texts}).status_code, 413)
+
+    def test_the_access_token_gates_the_route(self):
+        with mock.patch.object(srv, "TOKEN", "s3cret"):
+            self.assertEqual(self.client.post("/embed", json={"texts": ["hello"]}).status_code, 401)
+            allowed = self.client.post(
+                "/embed", json={"texts": ["hello"]}, headers={"X-TESSERACT-Token": "s3cret"}
+            )
+        self.assertEqual(allowed.status_code, 200)

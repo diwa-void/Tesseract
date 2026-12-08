@@ -181,7 +181,7 @@
           <div class="fact"><div class="fact__label">Documents</div><div class="fact__value">PDF, DOCX, text and code files. 5 per message, 10 per chat.</div></div>
           <div class="fact"><div class="fact__label">Size</div><div class="fact__value">2 MB for text files, 15 MB for PDF and DOCX, 300k characters kept per document.</div></div>
         </div>
-        <p>PDFs and DOCX are read in your browser; only the relevant excerpts are sent to the model, so a long report does not flood the context. Scanned PDFs with no text layer cannot be read — the app will say <em>"no text found (scanned PDF?)"</em>.</p>
+        <p>PDFs and DOCX are read in your browser. The first question after you attach one sends its text once to <code>/embed</code> on your own backend, which builds a search index for it; from then on only the relevant excerpts are sent to the model, so a long report does not flood the context. Scanned PDFs with no text layer cannot be read — the app will say <em>"no text found (scanned PDF?)"</em>.</p>
         <p>An attachment stays on the composer after you send, so follow-up questions keep the photo or document in context. Remove it with the × on its chip, or start a new chat, which clears the tray.</p>
       </section>
 

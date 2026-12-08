@@ -25,6 +25,7 @@ Re-running the cell is safe: an existing server on the port is reused instead of
 | --- | --- | --- |
 | `TESSERACT_TOKEN` | *(empty)* | Requires `X-TESSERACT-Token` on `/chat`, `/search` and `/stop`. Paste the same value into the sidebar's **Access token** field. |
 | `TESSERACT_TEXT_MODEL` | `Qwen/Qwen2.5-3B-Instruct` | Text model for turns without an image. Set to `""` to answer everything with the vision model. |
+| `TESSERACT_EMBED_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Embeds document chunks and questions so attached files are searched by meaning. Set to `""` to rank them by keywords only. |
 | `TESSERACT_FAKE_MODEL` | *(off)* | `1` skips the GPU and returns canned text, for UI work. |
 | `TESSERACT_SKIP_LOAD` | *(off)* | `1` starts the API without loading weights; used by the unit tests. |
 | `TESSERACT_NO_TUNNEL` | *(off)* | `1` skips the quick tunnel when you already expose the port yourself. |
@@ -35,6 +36,7 @@ Re-running the cell is safe: an existing server on the port is reused instead of
 | `GET /health` | Status, model ids, CUDA availability, search providers, whether a token is required. |
 | `POST /chat` | Answer. JSON in (`messages`, optional `image_base64`, `max_new_tokens`, `stream`, `search`) and either JSON or an SSE stream out. |
 | `GET /search?q=` | The web search the app would run, with ranked results. |
+| `POST /embed` | Unit vectors for up to 64 texts. The app uses it to index attached documents, and to embed each question. |
 | `POST /stop` | Cancels the answer currently generating. |
 
 `backend/clients/` holds a dependency-free client for the same API and a terminal chat built on it — see [Clients](#clients).
@@ -46,6 +48,7 @@ No build step, no framework, no bundler: the folder is served as-is, and every r
 | Path | What it is |
 | --- | --- |
 | `index.html` / `styles.css` / `app.js` | The chat app. `app.js` is the whole client: rendering, streaming, attachments, themes, dictation. |
+| `retrieval.js` | Chunking, keyword scoring, embeddings and the ranking that decides which passages reach the model. Pure functions, tested directly. |
 | `cloud.js` | Optional Firebase accounts and chat sync. |
 | `help.html` / `help.css` | The in-app guide, linked from the sidebar. |
 | `terms.html` / `privacy.html` / `legal.css` | The legal pages, also linked from the sidebar. |
@@ -53,7 +56,7 @@ No build step, no framework, no bundler: the folder is served as-is, and every r
 | `vendor/` | pdf.js and mammoth, used **in the browser** to read PDF and DOCX attachments. Committed, so the site serves them itself; the CDN is only a fallback for a checkout missing the folder. |
 | `logo.png` | The brand mark, used as the icon, the sidebar brand and a CSS mask. |
 
-What stays on the machine: chats (localStorage plus IndexedDB for attachments), the tunnel URL, the access token, the theme and the accent colour. Only chat text and image attachments are ever sent to the tunnel, and only chat text reaches Firebase when sync is on.
+What stays on the machine: chats (localStorage plus IndexedDB for attachments and their vectors), the tunnel URL, the access token, the theme and the accent colour. Only chat text, image attachments and document chunks (sent once, to be embedded) reach the tunnel, and only chat text reaches Firebase when sync is on.
 
 | Key | Holds |
 | --- | --- |
@@ -91,6 +94,7 @@ Passwords are never written to the database — Firebase Authentication hashes t
 - **Code arrives as code.** Fenced blocks render as copyable, syntax-highlighted snippets.
 - **Attachments stay** on the composer, so follow-ups keep the photo or document in context until you remove it with ×.
 - **Photos are downscaled** to 1024px in the browser before upload; PDF, DOCX and text files are read in the browser and only relevant excerpts are sent.
+- **Attached documents are searched by meaning.** Each file is embedded once on your backend, the question is embedded the same way, and the passages that match are the ones put in the prompt — so a question that shares no words with the text still finds it. With no embedding model available, ranking falls back to shared words.
 - **Typing `@`** offers Photo and Documents, `/` offers quick commands such as `/summarize`.
 - **Dictation** uses the browser's speech recognition. Chrome and Edge support it; Firefox does not.
 - **Appearance**: dark or light plus six accents, all remembered locally.
@@ -112,6 +116,7 @@ On Vercel, also set **Project → Settings → Build & Development Settings → 
 TESSERACT/
 ├─ frontend/                            served to the browser
 │  ├─ index.html  app.js  styles.css    the chat app
+│  ├─ retrieval.js                      chunking, embeddings, ranking
 │  ├─ cloud.js                          optional Firebase sync
 │  ├─ help.html  help.css               guide page
 │  ├─ terms.html  privacy.html  legal.css
@@ -124,7 +129,8 @@ TESSERACT/
 │     └─ cli_chat.py                    terminal chat using that client
 ├─ tests/
 │  ├─ test_server_units.py              backend helpers
-│  └─ test_cloud_units.mjs              cloud-sync helpers
+│  ├─ test_cloud_units.mjs              cloud-sync helpers
+│  └─ test_retrieval_units.mjs          document retrieval helpers
 ├─ media/
 │  ├─ TESSERACT.mp4                     demo recording
 │  └─ screenshots/                      stills used for posts
@@ -156,9 +162,10 @@ TESSERACT_URL=https://….trycloudflare.com python backend/clients/cli_chat.py
 ```bash
 python -m unittest discover -s tests -p "test_*.py" -v   # backend
 bun tests/test_cloud_units.mjs                            # cloud sync helpers
+bun tests/test_retrieval_units.mjs                        # document retrieval
 ```
 
-Neither suite needs a GPU, a model, a browser or a Firebase project. The Python tests import the server with `TESSERACT_SKIP_LOAD` and `TESSERACT_FAKE_MODEL` set, so `fastapi`, `uvicorn` and `pydantic` must be installed; they cover search parsing, the relevance gate, the search heuristic, prompt budgeting, image placement, the vision prompt wiring and the grounding block. The JavaScript tests cover Firebase config parsing, auth error messages, the first-sign-in upload rules and the account document.
+Neither suite needs a GPU, a model, a browser or a Firebase project. The Python tests import the server with `TESSERACT_SKIP_LOAD` and `TESSERACT_FAKE_MODEL` set, so `fastapi`, `uvicorn` and `pydantic` must be installed; they cover search parsing, the relevance gate, the search heuristic, prompt budgeting, image placement, the vision prompt wiring and the grounding block. The JavaScript tests cover Firebase config parsing, auth error messages, the first-sign-in upload rules, the account document, and document retrieval (chunking, keyword scoring and vector ranking).
 
 ## Troubleshooting
 
@@ -177,4 +184,5 @@ Neither suite needs a GPU, a model, a browser or a Firebase project. The Python 
 - Added streaming answers, automatic source chips, an optional access token and prompt budgeting.
 - Moved to a softer neutral design with a floating sidebar, suggestion cards and self-hosted fonts; added six accents and live dictation.
 - Added Firebase accounts and cloud chats, a help page and the legal pages.
+- Added embedding-based retrieval for attachments: each document is indexed once on the backend, and ranking mixes the question's similarity to each passage with the keyword score.
 - Split the repository into `frontend/` and `backend/`, and dropped the unused `logo-mark.png`.
