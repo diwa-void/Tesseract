@@ -22,6 +22,122 @@
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
+  <!--
+    From Uiverse.io by santhosh_2608 - https://uiverse.io/santhosh_2608/evil-robin-98
+    MIT License, Copyright (c) santhosh_2608 (Santhosh Reddy)
+  -->
+  <section class="auth-landing" id="authLanding" aria-label="Sign in to TESSERACT" hidden>
+    <div class="auth-landing__shell">
+      <div class="auth-landing__card">
+        <input type="checkbox" id="authRegToggle" class="auth-landing__toggle-input" />
+
+        <div class="auth-landing__blob auth-landing__blob--one"></div>
+        <div class="auth-landing__blob auth-landing__blob--two"></div>
+        <div class="auth-landing__overlay"></div>
+
+        <div class="auth-landing__logo" id="landingLogoMount" aria-hidden="true"></div>
+
+        <div class="auth-landing__views">
+          <div class="auth-landing__view" id="authLoginView">
+            <div class="auth-landing__header">
+              <div class="auth-landing__title">Welcome Back</div>
+              <p class="auth-landing__subtitle">Sign in to pick up your chats.</p>
+            </div>
+
+            <form id="authLoginForm" novalidate>
+              <div class="auth-landing__field">
+                <input
+                  type="text"
+                  id="authLoginUser"
+                  class="auth-landing__input"
+                  placeholder="User ID"
+                  autocomplete="username"
+                  spellcheck="false"
+                  autocapitalize="none"
+                  aria-label="User ID"
+                  required
+                />
+              </div>
+
+              <div class="auth-landing__field">
+                <input
+                  type="password"
+                  id="authLoginPassword"
+                  class="auth-landing__input"
+                  placeholder="Password"
+                  autocomplete="current-password"
+                  aria-label="Password"
+                  required
+                />
+              </div>
+
+              <button type="submit" class="auth-landing__submit">Sign In</button>
+            </form>
+
+            <div class="auth-landing__prompt">
+              Don't have an account?
+              <label for="authRegToggle" class="auth-landing__toggle">Sign up</label>
+            </div>
+          </div>
+
+          <div class="auth-landing__view" id="authSignupView">
+            <div class="auth-landing__header">
+              <div class="auth-landing__title">Create Account</div>
+              <p class="auth-landing__subtitle">Join us to get started.</p>
+            </div>
+
+            <form id="authSignupForm" novalidate>
+              <div class="auth-landing__field">
+                <input
+                  type="text"
+                  id="authSignupUser"
+                  class="auth-landing__input"
+                  placeholder="User ID"
+                  autocomplete="username"
+                  spellcheck="false"
+                  autocapitalize="none"
+                  aria-label="User ID"
+                  required
+                />
+              </div>
+
+              <div class="auth-landing__field">
+                <input
+                  type="password"
+                  id="authSignupPassword"
+                  class="auth-landing__input"
+                  placeholder="Password (8+ characters)"
+                  autocomplete="new-password"
+                  aria-label="Password"
+                  required
+                />
+              </div>
+
+              <div class="auth-landing__spacer"></div>
+
+              <button type="submit" class="auth-landing__submit">Sign Up</button>
+            </form>
+
+            <div class="auth-landing__prompt">
+              Already have an account?
+              <label for="authRegToggle" class="auth-landing__toggle">Sign in</label>
+            </div>
+          </div>
+        </div>
+
+        <p class="auth-landing__error" id="authLandingError" role="alert"></p>
+      </div>
+
+      <p class="auth-landing__hint" id="authLandingHint"></p>
+
+      <div class="auth-landing__foot">
+        <button type="button" id="authGuestBtn" class="auth-landing__link">Continue as a guest</button>
+        <span aria-hidden="true">·</span>
+        <button type="button" id="authFirebaseBtn" class="auth-landing__link">Cloud sync with Firebase</button>
+      </div>
+    </div>
+  </section>
+
   <div class="app-shell">
     <div id="drawerBackdrop" class="drawer-backdrop"></div>
 
@@ -212,44 +328,6 @@
         <p class="composer-hint">Runs on your Colab GPU. Replies can be wrong, so check important work.</p>
       </footer>
     </main>
-  </div>
-
-  <div class="modal-backdrop" id="accountModal">
-    <div class="modal-card">
-      <div class="modal-head">
-        <h3>Your account</h3>
-        <button type="button" id="closeAccountModal" class="modal-close" aria-label="Close">&times;</button>
-      </div>
-      <p class="modal-desc">A user ID and password keep your chats under your own account. Each account has its own history.</p>
-      <input
-        type="text"
-        id="accountUsername"
-        class="modal-input"
-        placeholder="User ID"
-        autocomplete="username"
-        spellcheck="false"
-        autocapitalize="none"
-      />
-      <input
-        type="password"
-        id="accountPassword"
-        class="modal-input"
-        placeholder="Password (8+ characters)"
-        autocomplete="current-password"
-      />
-      <p id="accountModeNote" class="modal-note"></p>
-      <div class="modal-actions">
-        <button type="button" id="accountSubmitBtn" class="btn-primary">Sign in</button>
-        <button type="button" id="accountModeBtn" class="btn-secondary">Create an account</button>
-      </div>
-      <div id="accountError" class="auth-error" role="alert"></div>
-      <p class="modal-legal">
-        Passwords are hashed on the TESSERACT backend, never stored as typed. Chats saved while signed in belong to
-        this account. By continuing you agree to the <a href="./terms.html">Terms &amp; Conditions</a> and
-        <a href="./privacy.html">Privacy Policy</a>.
-      </p>
-      <button type="button" id="openFirebaseModalBtn" class="auth-link">Cloud sync with Firebase instead</button>
-    </div>
   </div>
 
   <div class="modal-backdrop" id="authModal">

@@ -904,6 +904,8 @@ function mountMetallicPaint(container, opts = {}) {
   };
 
   const wake = () => {
+    // A paused logo ignores pointer/resize nudges; its one-off draw still runs.
+    if (settings.paused) return;
     if (!mpState.raf && mpState.alive && mpState.visible) {
       mpState.raf = requestAnimationFrame(frame);
     }
@@ -1015,7 +1017,7 @@ function mountMetallicPaint(container, opts = {}) {
       });
   }
 
-  return () => {
+  const destroy = () => {
     mpState.alive = false;
     cancelAnimationFrame(mpState.raf);
     ro.disconnect();
@@ -1028,6 +1030,22 @@ function mountMetallicPaint(container, opts = {}) {
     gl.deleteProgram(program);
     canvas.remove();
   };
+  // Lets a caller freeze the logo (no frames, no CPU) without losing the
+  // uploaded image, so showing it again is instant instead of a re-render.
+  destroy.setPaused = paused => {
+    settings.paused = !!paused;
+    if (paused) {
+      cancelAnimationFrame(mpState.raf);
+      mpState.raf = 0;
+      mpState.last = 0;
+      return;
+    }
+    // The canvas had no area while hidden; size it now, before the first frame.
+    resize();
+    draw();
+    wake();
+  };
+  return destroy;
 }
 
 // Status line (plain elapsed timer)
@@ -1863,6 +1881,8 @@ function saveLocalSessions() {
 
 let historyDatabase = false;   // the backend reported a database in /health
 let historyPulled = false;     // one pull per page load
+let historyPulling = false;    // a pull is in flight
+let historySkippedSave = false;
 let historySaveTimer = 0;
 
 function historyBaseUrl() {
@@ -1882,6 +1902,9 @@ function mergeSessions(local, remote) {
 
 async function pushHistory() {
   if (!historyDatabase) return;
+  // Never write before this account's stored threads have been read once: the
+  // local list may be empty, and a save replaces the whole history.
+  if (appState.account && !historyPulled) return;
   const base = historyBaseUrl();
   if (!base) return;
   try {
@@ -1899,6 +1922,11 @@ async function pushHistory() {
 
 function scheduleHistorySave() {
   if (!historyDatabase) return;
+  if (historyPulling) {
+    // The local list would replace threads the pull is still fetching.
+    historySkippedSave = true;
+    return;
+  }
   clearTimeout(historySaveTimer);
   historySaveTimer = setTimeout(() => { pushHistory(); }, HISTORY_SAVE_MS);
 }
@@ -1908,6 +1936,7 @@ async function pullHistory() {
   const base = historyBaseUrl();
   if (!base) return;
   historyPulled = true;
+  historyPulling = true;
   let remote = [];
   try {
     const res = await fetchWithTimeout(`${base}/history`, 8000, { headers: requestHeaders() });
@@ -1918,7 +1947,8 @@ async function pullHistory() {
       historyPulled = true;
       renderAccountState();
       loadLocal();
-      showNotice("Session expired — sign in again", 5000);
+      showLanding();
+      setAccountError("Session expired — sign in again");
       return;
     }
     if (res.status === 503) {
@@ -1931,6 +1961,13 @@ async function pullHistory() {
   } catch (err) {
     console.warn("Database sync: load failed", err);
     return;
+  } finally {
+    historyPulling = false;
+    // A change made while the pull ran still has to reach the database.
+    if (historySkippedSave) {
+      historySkippedSave = false;
+      scheduleHistorySave();
+    }
   }
   const merged = mergeSessions(storedLocalSessions(), remote);
   if (!merged.length) return;
@@ -2082,7 +2119,6 @@ function listenToFirestore(uid) {
 }
 
 /* ---------- TESSERACT accounts: user ID + password, per-account chats ---------- */
-let accountMode = "login";   // "login" | "signup"
 
 /** Chats live under the signed-in account, so two accounts never share them. */
 function sessionStorageKey() {
@@ -2107,7 +2143,7 @@ function saveStoredAccount(account) {
 }
 
 function setAccountError(text) {
-  const el = $("accountError");
+  const el = $("authLandingError");
   if (el) el.textContent = text ? String(text) : "";
 }
 
@@ -2163,36 +2199,50 @@ async function activateAccount(account, token) {
   appState.sessions = [];
   appState.currentId = null;
   renderAccountState();
-  loadLocal();
+  // Read the account's stored chats before the browser copy can be written
+  // back, or an empty local list would replace the account's history.
   if (historyDatabase) {
     await pullHistory().catch(err => console.warn("Account history:", err));
   }
+  loadLocal();
   renderAccountState();
+  hideLanding();
 }
 
-async function submitAccount() {
+/** Sign in or create the account from the landing card. */
+async function submitLanding(event, creating) {
+  event?.preventDefault();
   setAccountError("");
-  const creating = accountMode === "signup";
+  const form = creating ? $("authSignupForm") : $("authLoginForm");
+  const userEl = $(creating ? "authSignupUser" : "authLoginUser");
+  const passEl = $(creating ? "authSignupPassword" : "authLoginPassword");
   let creds;
   try {
-    creds = validateAccountCredentials($("accountUsername")?.value, $("accountPassword")?.value, { creating });
+    creds = validateAccountCredentials(userEl?.value, passEl?.value, { creating });
   } catch (err) {
     setAccountError(err.message);
     return;
   }
-  const btn = $("accountSubmitBtn");
-  if (btn) btn.disabled = true;
+  const btn = form?.querySelector(".auth-landing__submit");
+  const label = btn?.textContent || "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = creating ? "Creating…" : "Signing in…";
+  }
   try {
     const data = await accountPost(creating ? "/auth/signup" : "/auth/login", creds);
     if (!data || !data.account || !data.token) throw new Error("The backend sent an unexpected reply");
-    if ($("accountPassword")) $("accountPassword").value = "";
-    $("accountModal")?.classList.remove("open");
+    if (passEl) passEl.value = "";
     await activateAccount(data.account, data.token);
+    hideLanding();
     showNotice(creating ? `Account ${data.account.username} created` : `Signed in as ${data.account.username}`, 4000);
   } catch (err) {
     setAccountError(err.message);
   } finally {
-    if (btn) btn.disabled = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = label;
+    }
   }
 }
 
@@ -2212,6 +2262,7 @@ async function signOutAccount() {
   appState.currentId = null;
   renderAccountState();
   loadLocal();
+  showLanding();
   showNotice("Signed out — chats are back in guest mode", 4000);
 }
 
@@ -2232,37 +2283,51 @@ function renderAccountState() {
   const firebase = appState.user;
   if (nameEl) nameEl.textContent = firebase?.email || "Guest mode";
   if (statusEl) {
-    statusEl.textContent = firebase ? "Cloud synced" : resolvedConfig ? "Sign in to sync" : "Local storage";
-    statusEl.classList.toggle("offline", !firebase);
+    if (firebase) statusEl.textContent = "Cloud synced";
+    else if (historyDatabase) statusEl.textContent = "Guest · saved to database";
+    else statusEl.textContent = resolvedConfig ? "Sign in to sync" : "Local storage";
+    statusEl.classList.toggle("offline", !firebase && !historyDatabase);
   }
   if (btn) btn.textContent = firebase ? "Logout" : "Sign in";
 }
 
-function setAccountMode(mode) {
-  accountMode = mode === "signup" ? "signup" : "login";
-  const creating = accountMode === "signup";
-  if ($("accountSubmitBtn")) $("accountSubmitBtn").textContent = creating ? "Create account" : "Sign in";
-  if ($("accountModeBtn")) {
-    $("accountModeBtn").textContent = creating ? "I already have an account" : "Create an account";
-  }
-  if ($("accountModeNote")) {
-    $("accountModeNote").textContent = creating
-      ? "Pick a user ID and a password of 8+ characters. Your chats are saved under this account."
-      : "Sign in to load the chats saved under your account.";
-  }
-  const pw = $("accountPassword");
-  if (pw) pw.autocomplete = creating ? "new-password" : "current-password";
-  setAccountError("");
+/** The landing card is the app's front door; this is what opens it. */
+function updateLandingHint() {
+  const hint = $("authLandingHint");
+  if (!hint) return;
+  hint.textContent = accountBackendUrl()
+    ? ""
+    : "No backend connected yet. Continue as a guest, then add your Colab tunnel in the sidebar to sign in.";
 }
 
-function openAccountModal(mode = "login") {
-  setAccountMode(mode);
-  const user = $("accountUsername");
-  if (user) {
-    user.value = appState.account?.username || "";
-    if (!user.value) setTimeout(() => user.focus(), 30);
-  }
-  $("accountModal")?.classList.add("open");
+function showLanding() {
+  const landing = $("authLanding");
+  if (!landing) return;
+  landing.hidden = false;
+  document.body.classList.add("landing-open");
+  // The app is behind the card: keep Tab and clicks out of it.
+  const shell = document.querySelector(".app-shell");
+  if (shell) shell.inert = true;
+  const toggle = $("authRegToggle");
+  if (toggle) toggle.checked = false;
+  setAccountError("");
+  updateLandingHint();
+  syncLandingLogo();
+  destroyLogo?.setPaused?.(true);
+  setTimeout(() => $("authLoginUser")?.focus(), 60);
+}
+
+function hideLanding() {
+  const landing = $("authLanding");
+  if (landing) landing.hidden = true;
+  document.body.classList.remove("landing-open");
+  const shell = document.querySelector(".app-shell");
+  if (shell) shell.inert = false;
+  // Keep the canvas and its uploaded image: freeze it instead of rebuilding,
+  // and let the hero animate again now that it is visible.
+  destroyLandingLogo?.setPaused?.(true);
+  destroyLogo?.setPaused?.(false);
+  setAccountError("");
 }
 
 /* ---------- Firebase: config, accounts, cloud threads ---------- */
@@ -2343,6 +2408,7 @@ async function applyAuthState(user) {
   appState.user = user;
   if (user) {
     renderAccountState();
+    hideLanding();
     $("authModal")?.classList.remove("open");
     setAuthError("");
     await writeProfile(user);
@@ -2470,6 +2536,8 @@ async function checkBackendHealth(explicitUrl = "") {
     }
     appState.tokenRequired = !!data.token_required;
     historyDatabase = !!data.database;
+    renderAccountState();
+    updateLandingHint();
     if (historyDatabase) pullHistory().catch(err => console.warn("Database sync:", err));
     if (appState.tokenRequired && !getAccessToken()) {
       showNotice("This backend needs an access token — add it in the sidebar", 6000);
@@ -3114,32 +3182,28 @@ function bindEvents() {
         fbMod.signOut(auth).catch(err => showNotice(authErrorMessage(err)));
         return;
       }
-      openAccountModal();
+      showLanding();
     };
   }
   if ($("closeAuthModal")) $("closeAuthModal").onclick = () => $("authModal")?.classList.remove("open");
 
-  if ($("closeAccountModal")) $("closeAccountModal").onclick = () => $("accountModal")?.classList.remove("open");
-  if ($("accountSubmitBtn")) $("accountSubmitBtn").onclick = () => submitAccount();
-  if ($("accountModeBtn")) {
-    $("accountModeBtn").onclick = () => setAccountMode(accountMode === "signup" ? "login" : "signup");
-  }
-  if ($("openFirebaseModalBtn")) {
-    $("openFirebaseModalBtn").onclick = async () => {
-      $("accountModal")?.classList.remove("open");
+  if ($("authLoginForm")) $("authLoginForm").addEventListener("submit", e => submitLanding(e, false));
+  if ($("authSignupForm")) $("authSignupForm").addEventListener("submit", e => submitLanding(e, true));
+  if ($("authGuestBtn")) $("authGuestBtn").onclick = () => hideLanding();
+  if ($("authFirebaseBtn")) {
+    $("authFirebaseBtn").onclick = async () => {
+      hideLanding();
       $("authModal")?.classList.add("open");
       await prepareAuthModal();
     };
   }
-  ["accountUsername", "accountPassword"].forEach(id => {
-    const el = $(id);
-    if (!el) return;
-    el.addEventListener("keydown", e => {
-      if (e.key !== "Enter") return;
-      e.preventDefault();
-      submitAccount();
+  if ($("authRegToggle")) {
+    $("authRegToggle").addEventListener("change", () => {
+      setAccountError("");
+      const creating = !!$("authRegToggle").checked;
+      setTimeout(() => $(creating ? "authSignupUser" : "authLoginUser")?.focus(), 60);
     });
-  });
+  }
 
   if ($("saveFirebaseConfigBtn")) {
     $("saveFirebaseConfigBtn").onclick = async () => {
@@ -3260,9 +3324,8 @@ function bindEvents() {
   });
 
   document.addEventListener("keydown", e => {
-    if (e.key === "Escape" && $("sidebar")?.classList.contains("open")) {
-      closeDrawer();
-    }
+    if (e.key !== "Escape") return;
+    if ($("sidebar")?.classList.contains("open")) closeDrawer();
   });
 
   // Quick tunnels die while the tab is in the background, so the pill would keep
@@ -3276,6 +3339,7 @@ function bindEvents() {
 
 const THEME_KEY = "tesseract_theme";
 let destroyLogo = null;
+let destroyLandingLogo = null;
 
 function currentTheme() {
   return document.documentElement.dataset.theme === "light" ? "light" : "dark";
@@ -3306,6 +3370,47 @@ function mountHeroLogo() {
   } catch (err) {
     console.warn("MetallicPaint skipped:", err);
   }
+  // The landing covers the hero while it is open: freeze the hidden one.
+  if (!$("authLanding")?.hidden) destroyLogo?.setPaused?.(true);
+}
+
+/** The hero's metallic logo, sized for the landing card's header.
+
+  Mounted once and then only paused or resumed: re-mounting on every sign-out
+  would build a new canvas each time (and make the mark pop in late while the
+  image is processed again). */
+function syncLandingLogo() {
+  const mount = $("landingLogoMount");
+  if (!mount) return;
+  if (!destroyLandingLogo) {
+    // The card keeps its dark Uiverse surface in either theme, so the logo
+    // keeps the light tint the hero uses on a dark background.
+    try {
+      destroyLandingLogo = mountMetallicPaint(mount, {
+        imageSrc: "./logo.png",
+        color: "#e5e7eb",
+        backgroundColor: "transparent",
+        lightMode: false,
+        density: 2.2,
+        softness: 0.12,
+        dispersion: 0.35,
+        distortion: 0.08,
+        edgeBend: 0.65,
+        angle: 70,
+        speed: 1.2,
+        scale: 0.95,
+        rotation: 0,
+        mouseTilt: 0.35,
+        // The card already animates in; no second reveal on the mark, so it is
+        // fully drawn the moment the card is on screen.
+        intro: false
+      });
+    } catch (err) {
+      console.warn("Landing logo skipped:", err);
+      return;
+    }
+  }
+  destroyLandingLogo?.setPaused?.(!!$("authLanding")?.hidden);
 }
 
 function applyTheme(theme, { persist = false } = {}) {
@@ -3382,6 +3487,7 @@ function init() {
   }
   appState.account = loadStoredAccount();
   renderAccountState();
+  if (!appState.account) showLanding();
   closeDrawer();
   bindEvents();
 
@@ -3409,6 +3515,8 @@ function init() {
   }
 
   initTheme();
+  // Warm the landing mark once so every later sign-out shows it immediately.
+  syncLandingLogo();
 
   startFirebase();
 
