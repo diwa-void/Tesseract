@@ -32,7 +32,7 @@
       <h1>Privacy Policy</h1>
       <p class="legal-meta">Effective February 19, 2027</p>
 
-      <p>This policy explains what TESSERACT does with your information. TESSERACT is a chat interface that connects to a backend model URL you enter. Your chats stay in your browser unless you sign in for optional cloud sync, and messages are sent only to the backend address you configure. If you turn on Web search, that backend sends your search query to DuckDuckGo.</p>
+      <p>This policy explains what TESSERACT does with your information. TESSERACT is a chat interface that connects to a backend model URL you enter. Your chats stay in your browser unless you sign in for optional cloud sync, and messages are sent only to the backend address you configure. If your question makes the backend run a web search, that backend sends your search query to DuckDuckGo.</p>
 
       <h2>1. Stored on your device</h2>
       <p>TESSERACT saves the following in your browser so your session continues between visits:</p>
@@ -51,13 +51,13 @@
         <li>The last few messages of the active thread, shortened to fit the model.</li>
         <li>If you attached documents to the chat: the few passages most relevant to your question (a few thousand characters at most), not the whole file. PDF, DOCX and text files are read inside your browser. Each document is also sent once, in short pieces, to the <code>/embed</code> route so those passages can be found by meaning rather than by matching words.</li>
         <li>An attached image, as a base64 payload (one image per message).</li>
-        <li>If Web search is on: up to 200 characters of your message, sent separately to the <code>/search</code> route, and the search results are then included in the prompt.</li>
+        <li>If the question triggers a web search: up to 200 characters of your message, sent separately to the <code>/search</code> route, and the search results are then included in the prompt.</li>
         <li>The selected model key and token limit.</li>
       </ul>
       <p>TESSERACT also calls <code>/health</code> on that URL to show Online or Offline status. Traffic passes through your chosen backend and tunnel provider (such as Cloudflare).</p>
 
       <h2>3. Web search</h2>
-      <p>Web search is off unless you switch it on in the + menu. When it is on, your backend runs the search on DuckDuckGo, so DuckDuckGo receives the query and the backend's network address, not your browser's. The titles, links and short snippets that come back are shown under the reply and given to the model with your question. Links open third-party sites that have their own privacy policies.</p>
+      <p>Web search runs automatically. The backend decides for each question: questions that look factual or time-sensitive get a search, and greetings, code and image turns do not. When a search runs, your backend sends the query to DuckDuckGo, so DuckDuckGo receives the query and the backend's network address, not your browser's. The titles, links and short snippets that come back are shown under the reply and given to the model with your question. Links open third-party sites that have their own privacy policies.</p>
 
       <h2>4. Optional cloud sync</h2>
       <p>Signing in is optional. When configured and used, Firebase Authentication and Firestore store your sign-in session and synced threads (messages and titles) under your account. The Firebase scripts are loaded from Google's servers only when sync is configured. Signing out stops syncing, and deleting a thread while signed in removes it from cloud storage as well.</p>
