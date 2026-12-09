@@ -26,7 +26,7 @@ Re-running the cell is safe: an existing server on the port is reused instead of
 
 ### Option B — a cloud backend on Render (no Colab, no GPU)
 
-1. Push `backend/colab_server.py` (and `backend/requirements.txt` if you have one) to the main branch of your repo; Render rebuilds and deploys the container automatically.
+1. Push `backend/colab_server.py` (and `backend/requirements.txt` if you have one) to the main branch of your repo on https://github.com; Render rebuilds and deploys the container automatically.
 2. On Render, set environment variables: `GROQ_API_KEY` (required) and, optionally, `TESSERACT_API_TEXT_MODEL`, `TESSERACT_API_VISION_MODEL`, `TESSERACT_API_BASE_URL`, `TESSERACT_DATABASE_URL`, `DATABASE_URL`, `TESSERACT_TOKEN`, and any other variables in the table below. Because `GROQ_API_KEY` is set, the server skips downloading PyTorch/Transformers weights and boots straight into API mode.
 3. Point your frontend at the Render URL. The static page (served as-is, with no build step) sends prompts, optional base64 images and conversation history over HTTPS to the relay, which forwards them to Groq and streams the answer back. The repository ships a [`vercel.json`](./vercel.json) that points Vercel at `frontend/`, so the static page can be hosted on Vercel as `https://tesseract-seven-gamma.vercel.app` while the backend runs on Render as `https://tesseract-jt4y.onrender.com` — the two sites live on different hosts, which is why the relay's CORS is wide open by default.
 
@@ -271,4 +271,4 @@ Neither suite needs a GPU, a model, a browser or a Firebase project. The Python 
 - Added Firebase accounts and cloud chats, a help page and the legal pages.
 - Added embedding-based retrieval for attachments: each document is indexed once on the backend, and ranking mixes the question's similarity to each passage with the keyword score.
 - Split the repository into `frontend/` and `backend/`.
-- Documented the Render path in README and the help guide: stateless FastAPI relay, Groq (`qwen/qwen3.8-27b` for text and vision), cold start / 15-minute idle pause / 50–60s wake, 750 free instance-hours, Groq per-minute token limits and HTTP 429, ephemeral container filesystem, automatic rebuild on push to the repo's main branch, CORS and the account bearer token that the web app sends.
+- Documented the Render path in README and the help guide: stateless FastAPI relay, Groq (`qwen/qwen3.8-27b` for text and vision), cold start / 15-minute idle pause / 50–60s wake, 750 free instance-hours, Groq per-minute token limits and HTTP 429, ephemeral container filesystem, automatic rebuild on push to the repo's main branch (on https://github.com), CORS and the account bearer token that the web app sends.

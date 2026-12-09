@@ -120,7 +120,7 @@
 
         <h3>Option B — a cloud backend on Render (no Colab, no GPU)</h3>
         <ol class="steps">
-          <li>Push the backend to your repo's main branch and let your host (for example [Render](https://render.com)) rebuild and deploy the container automatically.</li>
+          <li>Push the backend to your repo's main branch on https://github.com and let your host (for example [Render](https://render.com)) rebuild and deploy the container automatically.</li>
           <li>On the host, set the environment variable <code>GROQ_API_KEY</code>. Because that key is set, the backend skips downloading model weights and boots straight into API mode.</li>
           <li>Point your frontend at the host's URL. The static page sends prompts, optional base64 images and conversation history over HTTPS to the relay, which forwards them to Groq and streams the answer back.</li>
         </ol>
@@ -248,7 +248,7 @@
       <section class="doc-section" id="troubleshooting">
         <h2>Troubleshooting</h2>
         <p>A few notes that apply to the cloud backend path in particular. On that path the backend is a stateless FastAPI relay with <code>GROQ_API_KEY</code> set, so no local GPU or Colab is involved; the backend is hosted (for example at <code>https://tesseract-jt4y.onrender.com</code>) and the static frontend is served elsewhere (for example <code>https://tesseract-seven-gamma.vercel.app</code>). Because the two sites live on different hosts, CORS is wide open by default — the server runs with `CORSMiddleware`, `allow_origins=["*"]`, `allow_credentials=False`, `allow_methods=["*"]`, `allow_headers=["*"]` — and the app identifies itself with an account bearer token rather than an access key.
-        The backend is small: about 512 MB RAM and 0.1 CPU, and on the free tier it pauses after 15 minutes with no traffic, so the first request after a pause is a cold start that can take 50–60 seconds to wake up. Its disk is ephemeral, so any local changes vanish the moment it sleeps or redeploys; only environment variables, the code from GitHub, and an external database survive. Any commit pushed to the repo's main branch triggers an automatic rebuild and redeploy. Groq's free tier has rolling per-minute token and request limits — roughly 1,000 output tokens per minute on `qwen/qwen3.8-27b` — and returns HTTP 429 when back-to-back long answers exceed that window.</p>
+        The backend is small: about 512 MB RAM and 0.1 CPU, and on the free tier it pauses after 15 minutes with no traffic, so the first request after a pause is a cold start that can take 50–60 seconds to wake up. Its disk is ephemeral, so any local changes vanish the moment it sleeps or redeploys; only environment variables, the code from GitHub, and an external database survive. Any commit pushed to the repo's main branch on https://github.com triggers an automatic rebuild and redeploy. Groq's free tier has rolling per-minute token and request limits — roughly 1,000 output tokens per minute on `qwen/qwen3.8-27b` — and returns HTTP 429 when back-to-back long answers exceed that window.</p>
         <table class="doc-table">
           <thead>
             <tr><th>Symptom</th><th>Cause and fix</th></tr>
@@ -306,7 +306,7 @@
           <li>Files are read in the browser; only the text excerpts you send reach the model.</li>
           <li>Cloud sync is optional and off unless you configure Firebase and sign in. A backend account, if you create one, is stored by your own backend's database, with the password hashed.</li>
         </ul>
-        <p>The full detail is in the <a href="./privacy.html">Privacy Policy</a>, and the ground rules are in the <a href="./terms.html">Terms</a>. These pages also describe the cloud backend path: a stateless FastAPI relay, Groq inference, the cold start / 15-minute idle pause / 50–60s wake, the 750 free instance-hours, the per-minute Groq limits and HTTP 429, the ephemeral container filesystem, and the automatic rebuild on push to the repo's main branch. The static frontend is served as-is — no build step, no framework, no bundler — and the repository ships a [`vercel.json`](./vercel.json) that points Vercel at `frontend/`, so the page can live at `https://tesseract-seven-gamma.vercel.app` while the backend runs at `https://tesseract-jt4y.onrender.com`.</p>
+        <p>The full detail is in the <a href="./privacy.html">Privacy Policy</a>, and the ground rules are in the <a href="./terms.html">Terms</a>. These pages also describe the cloud backend path: a stateless FastAPI relay, Groq inference, the cold start / 15-minute idle pause / 50–60s wake, the 750 free instance-hours, the per-minute Groq limits and HTTP 429, the ephemeral container filesystem, and the automatic rebuild on push to the repo's main branch on https://github.com. The static frontend is served as-is — no build step, no framework, no bundler — and the repository ships a [`vercel.json`](./vercel.json) that points Vercel at `frontend/`, so the page can live at `https://tesseract-seven-gamma.vercel.app` while the backend runs at `https://tesseract-jt4y.onrender.com`.</p>
       </section>
 
       <section class="doc-section" id="faq">
