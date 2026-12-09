@@ -69,9 +69,7 @@
       <p class="doc-eyebrow">Field guide</p>
       <h1>Everything you need to run TESSERACT</h1>
       <p class="doc-lede">
-        TESSERACT is a chat window with no brain of its own. The models run on your own Google Colab GPU,
-        this page talks to them through a tunnel you paste in, and every setting lives in your browser.
-        This guide covers the whole path: start the backend, connect, ask, attach, dictate and fix what breaks.
+        TESSERACT is a chat interface that connects to a model backend you supply. You can run that backend two ways: on your own Google Colab GPU, or as a cloud relay on a host such as [Render](https://render.com) with the `GROQ_API_KEY` environment variable set. In the cloud path, the backend skips downloading model weights and talks to Groq directly, so no Colab, no GPU and no local GPU are needed. This guide covers both paths: start the backend, connect, ask, attach, dictate and fix what breaks.
       </p>
 
       <section class="doc-section" id="pieces">
@@ -83,22 +81,34 @@
             <div class="fact__value">Static HTML, CSS and JS. It holds the chat history, sends requests and draws the answers.</div>
           </div>
           <div class="fact">
-            <div class="fact__label">Your Colab</div>
-            <div class="fact__value">One cell runs <code>colab_server.py</code>, loads the models and serves them on port 8000.</div>
+            <div class="fact__label">Your backend</div>
+            <div class="fact__value">
+              One Python file, <code>colab_server.py</code>, runs the backend.
+              On Colab it loads the models and serves them on port 8000 through a quick tunnel.
+              On a cloud host such as Render, with <code>GROQ_API_KEY</code> set, it skips the model weights and talks to Groq directly — no Colab, no GPU, no local model download.
+            </div>
           </div>
           <div class="fact">
-            <div class="fact__label">The tunnel</div>
-            <div class="fact__value">A public <code>https://….trycloudflare.com</code> address that forwards to your Colab. It changes every run.</div>
+            <div class="fact__label">The address</div>
+            <div class="fact__value">
+              On Colab, a public <code>https://….trycloudflare.com</code> address forwards to your Colab; it changes every run.
+              On a cloud host, the backend's own URL is the address — for example <code>https://tesseract-jt4y.onrender.com</code>.
+            </div>
           </div>
         </div>
         <div class="callout">
-          The app itself never calls a model directly. If the tunnel is down, the chat is offline, even with a perfect
+          The app itself never calls a model directly. If the backend is down, the chat is offline, even with a perfect
           frontend — that is what the status pill at the top reports.
         </div>
       </section>
 
       <section class="doc-section" id="backend">
-        <h2>Start the backend in Colab</h2>
+        <h2>Start the backend</h2>
+        <p>Pick one of the two backends before you open the app.
+        The first runs on your own Colab GPU and ships the models with the backend; the second is a cloud relay that needs no Colab and no GPU, and is the backend behind <a href="https://tesseract-seven-gamma.vercel.app">the hosted frontend</a>.
+        </p>
+
+        <h3>Option A — your own Colab GPU</h3>
         <ol class="steps">
           <li>Open <a href="https://colab.research.google.com" target="_blank" rel="noopener noreferrer">Colab</a> and create a notebook, then pick <strong>Runtime → Change runtime type → T4 GPU</strong>. A CPU runtime will load the models but answers will be minutes, not seconds.</li>
           <li>Paste the whole of <code>colab_server.py</code> into a single code cell. It is written to be one cell: it installs anything missing, loads the models, starts FastAPI and opens the tunnel.</li>
@@ -107,18 +117,27 @@
           <li>Leave the cell running. Closing the tab, stopping the runtime or going idle for too long kills the tunnel and the address with it.</li>
         </ol>
         <p>Re-running the cell is safe: if a server is already listening on the port it reuses it instead of loading a second copy of the model into VRAM.</p>
+
+        <h3>Option B — a cloud backend on Render (no Colab, no GPU)</h3>
+        <ol class="steps">
+          <li>Push the backend to your repo's main branch and let your host (for example [Render](https://render.com)) rebuild and deploy the container automatically.</li>
+          <li>On the host, set the environment variable <code>GROQ_API_KEY</code>. Because that key is set, the backend skips downloading model weights and boots straight into API mode.</li>
+          <li>Point your frontend at the host's URL. The static page sends prompts, optional base64 images and conversation history over HTTPS to the relay, which forwards them to Groq and streams the answer back.</li>
+        </ol>
+        <p>On the free host tier, the container pauses after about 15 minutes with no traffic. The first request after a pause is a cold start and can take 50–60 seconds while the host provisions and boots the container. Groq's free tier has rolling per-minute token and request limits, and returns HTTP 429 when back-to-back long answers exceed that window.</p>
+
         <h3>Optional environment variables</h3>
         <pre><code>%env TESSERACT_TEXT_MODEL=Qwen/Qwen2.5-3B-Instruct
 
 # then run colab_server.py</code></pre>
-        <p><code>TESSERACT_TEXT_MODEL</code> picks the model used for questions without an image; set it to an empty string to answer everything with the vision model.</p>
+        <p><code>TESSERACT_TEXT_MODEL</code> picks the model used for questions without an image on the Colab path; set it to an empty string to answer everything with the vision model. On the cloud path, the text and vision models come from <code>TESSERACT_API_TEXT_MODEL</code> and <code>TESSERACT_API_VISION_MODEL</code> instead.</p>
       </section>
 
       <section class="doc-section" id="connect">
         <h2>Connect the app</h2>
         <ol class="steps">
           <li>Open the sidebar (the menu button, top left) and find <strong>Tunnel URL</strong>.</li>
-          <li>Paste the tunnel address. The field cleans it up if you paste the whole <code>/health</code> link or forget the <code>https://</code>.</li>
+          <li>Paste the backend address. On Colab, that is the <code>https://….trycloudflare.com</code> tunnel address. On a cloud host, it is the host's own URL, such as <code>https://tesseract-jt4y.onrender.com</code>. The field cleans it up if you paste the whole <code>/health</code> link or forget the <code>https://</code>.</li>
           <li>Press <strong>Connect</strong>, or press Enter in the field. The app calls <code>/health</code> once and remembers the address for next time.</li>
         </ol>
         <p>The pill at the top of the chat tells you where things stand:</p>
@@ -127,10 +146,10 @@
             <tr><th>Status</th><th>What it means</th></tr>
           </thead>
           <tbody>
-            <tr><td>Online</td><td>The Colab answered <code>/health</code>. The model name next to it is the one that will answer.</td></tr>
+            <tr><td>Online</td><td>The backend answered <code>/health</code>. The model name next to it is the one that will answer.</td></tr>
             <tr><td>Connecting…</td><td>The check is in flight. Usually a second.</td></tr>
-            <tr><td>Timed out</td><td>Something is listening but did not answer in five seconds: the runtime is waking up or the model is still loading.</td></tr>
-            <tr><td>Offline</td><td>No tunnel, a dead tunnel, or a wrong address. Re-run the cell and copy the fresh URL.</td></tr>
+            <tr><td>Timed out</td><td>Something is listening but did not answer in five seconds: the host is waking up on the cloud path, or the runtime is waking up or the model is still loading on the Colab path.</td></tr>
+            <tr><td>Offline</td><td>No address, a dead address, or a wrong address. On Colab, re-run the cell and copy the fresh URL. On a cloud host, check the host's status page or logs.</td></tr>
           </tbody>
         </table>
       </section>
@@ -138,9 +157,9 @@
       <section class="doc-section" id="ask">
         <h2>Asking questions</h2>
         <p>Type in the composer and press <strong>Enter</strong> to send, <strong>Shift + Enter</strong> for a new line. Answers stream in as prose paragraphs, with lists only when the model actually uses them. Code blocks arrive with a language label and a Copy button.</p>
-        <p>While an answer runs, a small status line above it shows what the backend is doing — <code>Working</code>, <code>Searching the web</code>, <code>Read 4 results from wikipedia</code> — then settles to <code>Done in 1.8s</code>. The square button in the composer stops generation and tells the Colab to stop its model, so the GPU is free for your next question.</p>
+        <p>While an answer runs, a small status line above it shows what the backend is doing — <code>Working</code>, <code>Searching the web</code>, <code>Read 4 results from wikipedia</code> — then settles to <code>Done in 1.8s</code>. The square button in the composer stops generation on the backend, not just in the UI.</p>
         <h3>Sources</h3>
-        <p>Web search happens automatically, decided by the backend, not by a command you type. When it helps, the answer is followed by a <strong>Sources</strong> list: numbered links with the site they came from, in the order the model was given them. Search results are cached for ten minutes, so asking twice in a row does not hammer the provider.</p>
+        <p>Web search happens automatically, decided by the backend, not by a command you type. When it helps, the answer is followed by a <strong>Sources</strong> list: numbered links with the site they came from, in the order the model was given them. The backend sends your search query to DuckDuckGo, so DuckDuckGo receives the query and the backend's network address, not your browser's. Search results are cached for ten minutes (600 seconds), so asking twice in a row does not hammer the provider, and the backend runs a relevance gate that drops search results sharing nothing with the question before it falls back to the unfiltered best result. The search providers are DuckDuckGo's HTML endpoint, DuckDuckGo's lite endpoint, Bing, Stack Overflow and Wikipedia. When web search results are provided, the model relies on them for current facts and cites them inline like [1] or [2], unless the question is about its own identity or creator.</p>
         <h3>Composer shortcuts</h3>
         <table class="doc-table">
           <thead>
@@ -228,6 +247,8 @@
 
       <section class="doc-section" id="troubleshooting">
         <h2>Troubleshooting</h2>
+        <p>A few notes that apply to the cloud backend path in particular. On that path the backend is a stateless FastAPI relay with <code>GROQ_API_KEY</code> set, so no local GPU or Colab is involved; the backend is hosted (for example at <code>https://tesseract-jt4y.onrender.com</code>) and the static frontend is served elsewhere (for example <code>https://tesseract-seven-gamma.vercel.app</code>). Because the two sites live on different hosts, CORS is wide open by default — the server runs with `CORSMiddleware`, `allow_origins=["*"]`, `allow_credentials=False`, `allow_methods=["*"]`, `allow_headers=["*"]` — and the app identifies itself with an account bearer token rather than an access key.
+        The backend is small: about 512 MB RAM and 0.1 CPU, and on the free tier it pauses after 15 minutes with no traffic, so the first request after a pause is a cold start that can take 50–60 seconds to wake up. Its disk is ephemeral, so any local changes vanish the moment it sleeps or redeploys; only environment variables, the code from GitHub, and an external database survive. Any commit pushed to the repo's main branch triggers an automatic rebuild and redeploy. Groq's free tier has rolling per-minute token and request limits — roughly 1,000 output tokens per minute on `qwen/qwen3.8-27b` — and returns HTTP 429 when back-to-back long answers exceed that window.</p>
         <table class="doc-table">
           <thead>
             <tr><th>Symptom</th><th>Cause and fix</th></tr>
@@ -280,12 +301,12 @@
       <section class="doc-section" id="privacy">
         <h2>Privacy, briefly</h2>
         <ul>
-          <li>Chats, the tunnel address, the account token while you are signed in, and your theme live in this browser's local storage. Clearing site data removes them.</li>
-          <li>Messages go only to the tunnel you configured. There is no TESSERACT server in between.</li>
+          <li>Chats, the backend address, the account token while you are signed in, and your theme live in this browser's local storage. Clearing site data removes them.</li>
+          <li>Messages go only to the backend you configured. There is no TESSERACT server in between.</li>
           <li>Files are read in the browser; only the text excerpts you send reach the model.</li>
           <li>Cloud sync is optional and off unless you configure Firebase and sign in. A backend account, if you create one, is stored by your own backend's database, with the password hashed.</li>
         </ul>
-        <p>The full detail is in the <a href="./privacy.html">Privacy Policy</a>, and the ground rules are in the <a href="./terms.html">Terms</a>.</p>
+        <p>The full detail is in the <a href="./privacy.html">Privacy Policy</a>, and the ground rules are in the <a href="./terms.html">Terms</a>. These pages also describe the cloud backend path: a stateless FastAPI relay, Groq inference, the cold start / 15-minute idle pause / 50–60s wake, the 750 free instance-hours, the per-minute Groq limits and HTTP 429, the ephemeral container filesystem, and the automatic rebuild on push to the repo's main branch. The static frontend is served as-is — no build step, no framework, no bundler — and the repository ships a [`vercel.json`](./vercel.json) that points Vercel at `frontend/`, so the page can live at `https://tesseract-seven-gamma.vercel.app` while the backend runs at `https://tesseract-jt4y.onrender.com`.</p>
       </section>
 
       <section class="doc-section" id="faq">

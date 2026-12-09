@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#0c0d10" />
+  <meta name="theme-color" content="#0c0d10" />
   <title>Terms &amp; Conditions &middot; TESSERACT</title>
   <link rel="icon" type="image/png" href="./logo.png" />
   <script>
@@ -35,25 +35,47 @@
       <p>By using TESSERACT, you agree to these terms. If you do not agree, do not use the application.</p>
 
       <h2>1. Scope of the app</h2>
-      <p>TESSERACT is a web chat interface that connects to a model backend you supply via a tunnel URL. Model inference runs on the connected backend, not inside the static web files.</p>
+      <p>TESSERACT is a web chat interface that connects to a model backend you supply. You supply the backend through an address: on Colab it is a tunnel URL you paste in, and on a cloud host such as <a href="https://render.com">Render</a> it is the host's own URL. Model inference runs on the connected backend, not inside the static web files. On the cloud path, that backend is a stateless Python API relay that runs FastAPI and talks to Groq's inference servers, with no local GPU or Colab notebook needed.</p>
 
-      <h2>2. User responsibility</h2>
+      <h2>2. How the cloud backend path works</h2>
+      <p>On the cloud path, the backend is a stateless Python API relay running FastAPI, with the environment variable `GROQ_API_KEY` set. Because that key is set, the server skips downloading any model weights and talks directly to Groq. Text and vision both go to Groq; the backend is configured to use `qwen/qwen3.8-27b` for both text and vision. The static frontend (for example the page at <a href="https://tesseract-seven-gamma.vercel.app">tesseract-seven-gamma.vercel.app</a>) sends user prompts, optional base64 images, and conversation history over HTTPS to the relay (for example at <a href="https://tesseract-jt4y.onrender.com">tesseract-jt4y.onrender.com</a>), which forwards them to Groq and streams the answer back. The app is a static page served as-is — no build step, no framework, no bundler — and the repository ships a [`vercel.json`](./vercel.json) that points Vercel at `frontend/`, so the page can live at `https://tesseract-seven-gamma.vercel.app` while the backend runs at `https://tesseract-jt4y.onrender.com`. Because the two sites live on different hosts, CORS is wide open by default: the server runs `CORSMiddleware` with `allow_origins=["*"]`, `allow_credentials=False`, `allow_methods=["*"]` and `allow_headers=["*"]`.</p>
+      <p>The relay keeps a short prompt budget: the conversation history is trimmed to about 7000 characters before it reaches the model, and each message is capped near 4000 characters. It also exposes a search cache so that search results are held for 600 seconds (ten minutes) and asking twice in a row does not hit DuckDuckGo twice, and a relevance gate that drops search results sharing nothing with the question before it falls back to the unfiltered best result. When web search results are provided, the model relies on them for current facts and cites them inline like [1] or [2], unless the question is about its own identity or creator. The search providers are DuckDuckGo's HTML endpoint, DuckDuckGo's lite endpoint, Bing, Stack Overflow and Wikipedia.</p>
+      <p>The backend is also small: about 512 MB of RAM and 0.1 CPU. On the free tier it pauses after 15 minutes with no traffic, so the first request after a pause is a cold start that can take 50–60 seconds while the host provisions and boots the container. Its filesystem is ephemeral, so any local disk changes vanish the moment it sleeps or redeploys; only environment variables, the code from GitHub, and an external database survive across restarts. Any commit pushed to the repository's main branch triggers an automatic rebuild and redeploy of the container.</p>
+      <p>Groq's free tier has rolling per-minute token and request limits — for example roughly 1,000 output tokens per minute on `qwen/qwen3.8-27b` — and returns HTTP 429 when back-to-back long responses exceed that window. The relay also exposes `/health`, which reports status, mode, the vision and text model ids, CUDA availability, the search providers, embeddings, database readiness, account readiness, whether a token is required, and whether the server streams; and `/stop`, which cancels the answer currently generating.</p>
+
+      <h2>3. Request lifecycle</h2>
+      <p>When you send a message, the relay validates the incoming POST `/chat` JSON body, injects the creator system prompt, and attaches any web-search snippets or image data if enabled. It then opens a streaming HTTPS connection to Groq's `/chat/completions` endpoint, receives generated tokens chunk by chunk, and forwards them immediately to your browser as server-sent events (SSE) so the text appears live as it generates. The square button in the composer stops generation on the server, not just in the UI.</p>
+
+      <h2>4. User responsibility</h2>
       <ul>
         <li>You are responsible for the backend endpoint you connect to and the prompts or files you submit.</li>
         <li>Only attach files or code you have the right to process.</li>
         <li>Keep account credentials safe if you create a backend account or use optional cloud sync.</li>
       </ul>
 
-      <h2>3. Acceptable use</h2>
+      <h2>5. Acceptable use</h2>
       <p>Do not use TESSERACT for unlawful activity, malware creation, unauthorized system attacks, harassment, or harmful or abusive content.</p>
 
-      <h2>4. Model output</h2>
-      <p>AI responses can contain mistakes, inaccuracies, or incomplete details. Verify important outputs—especially code, academic work, or technical decisions—before relying on them. Web search results and the pages they link to come from third parties and can be wrong or out of date.</p>
+      <h2>6. Model output</h2>
+      <p>AI responses can contain mistakes, inaccuracies, or incomplete details. Verify important outputs—especially code, academic work, or technical decisions—before relying on them. Web search results and the pages they link to come from third parties and can be wrong or out of date. When web search results are provided, the model relies on them for current facts and cites them inline like [1] or [2], unless the question is about its own identity or creator. Because the model's answer is grounded in the web-search results the backend attaches, the sources shown under a reply are numbered links with the site they came from, in the order the model was given them; they can still be wrong or out of date, and you should check anything important against the source itself. Search results are cached for 600 seconds (ten minutes), so asking twice in a row does not hammer the provider, and a relevance gate drops search results that share nothing with the question before the backend falls back to the unfiltered best result. The search providers are DuckDuckGo's HTML endpoint, DuckDuckGo's lite endpoint, Bing, Stack Overflow and Wikipedia.</p>
 
-      <h2>5. Availability &amp; warranty</h2>
-      <p>TESSERACT is provided &ldquo;as is&rdquo; without warranties of uptime, accuracy, or fitness for a particular purpose. Availability depends on your browser, network, tunnel, and backend runtime.</p>
+      <h2>7. Availability &amp; warranty</h2>
+      <p>TESSERACT is provided "as is" without warranties of uptime, accuracy, or fitness for a particular purpose. Availability depends on your browser, network, the backend address, and the backend runtime. On the cloud path, that runtime is a small container (about 512 MB RAM, 0.1 CPU) that pauses after 15 minutes with no traffic, so the first request after a pause can take 50–60 seconds to wake up.</p>
 
-      <h2>6. Changes &amp; contact</h2>
+      <h2>8. Backend accounts</h2>
+      <p>If the backend you connect to has a database (the optional `TESSERACT_DATABASE_URL`), the **Your account** dialog can create an account there with a user ID and password. The password is sent to that backend only, which stores a salted hash of it, and the backend keeps your chats under that account. This account is held by whoever runs the backend, not by this site, and it is separate from Firebase cloud sync. To use Firebase cloud sync you also add your project's domain under <strong>Authentication → Settings → Authorized domains</strong> in the Firebase console.</p>
+      <p>Passwords are hashed with PBKDF2-HMAC-SHA256 and a per-account salt (240,000 rounds); the plain password is never written, logged or returned. Signing in returns a random bearer token; only its SHA-256 hash is stored, it expires after 30 days, and **Log out** revokes it. The web app sends `Authorization: Bearer <token>` with its backend calls. Eight wrong passwords within five minutes for the same user ID answer HTTP 429 until the window passes.</p>
+
+      <h2>9. Optional cloud sync</h2>
+      <p>Signing in is optional. When configured and used, Firebase Authentication and Firestore store your sign-in session and synced threads (messages and titles) under your account. The Firebase scripts are loaded from Google's servers only when sync is configured. Signing out stops syncing, and deleting a thread while signed in removes it from cloud storage as well. To use Firebase cloud sync you add your project's domain under <strong>Authentication → Settings → Authorized domains</strong> in the Firebase console, or sign-in is rejected when the page is served from anywhere other than `localhost`.</p>
+
+      <h2>10. Web search</h2>
+      <p>Web search runs automatically. The backend decides for each question: questions that look factual or time-sensitive get a search, and greetings, code and image turns do not. The backend uses DuckDuckGo, Bing, Stack Overflow and Wikipedia as search providers, and when a search runs, DuckDuckGo receives the query and the backend's network address, not your browser's. When web search results are provided, the model relies on them for current facts and cites them inline like [1] or [2], unless the question is about its own identity or creator.</p>
+
+      <h2>11. Data you provide</h2>
+      <p>When you send a message, TESSERACT sends a request to the backend address you configured containing the last few messages of the active thread (shortened to fit the model), any attached documents (read in your browser and sent in short pieces to the `/embed` route so those passages can be found by meaning), an attached image as a base64 payload (one image per message, resized down to about 1024px in the browser before it is sent), and, if the question triggers a web search, up to 200 characters of your message sent separately to the `/search` route. TESSERACT also calls `/health` on that URL to show Online or Offline status.</p>
+
+      <h2>12. Changes &amp; contact</h2>
       <p>Terms may be updated on this page with a new effective date. Contact: <a href="mailto:thisisyourdiwa@gmail.com">thisisyourdiwa@gmail.com</a></p>
     </main>
 

@@ -1,41 +1,63 @@
 # TESSERACT
 
-A self-hosted chat UI that runs its model on **your own Colab GPU**. No API key, no per-token bill: one Python file starts FastAPI behind a Cloudflare quick tunnel, and the static page in `frontend/` talks to it.
+A chat UI whose frontend is a static HTML/CSS/JS page and whose brain is the backend you run. You can host it two ways:
 
-Models: `HuggingFaceTB/SmolVLM2-2.2B-Instruct` for photos and images, `Qwen/Qwen2.5-3B-Instruct` for plain text.
+- **Your own Colab GPU.** Paste [`backend/colab_server.py`](./backend/colab_server.py) into one Colab cell; it installs what is missing, loads the models, starts FastAPI and opens a Cloudflare quick tunnel for the static page in `frontend/`.
+- **A cloud backend on Render.** Run `colab_server.py` as a stateless FastAPI relay on [Render](https://render.com) with the environment variable `GROQ_API_KEY` set. The container talks directly to Groq for inference, so no Colab, no GPU and no model downloads are needed. Point your frontend (for example the static page at [tesseract-seven-gamma.vercel.app](https://tesseract-seven-gamma.vercel.app)) at the Render URL.
+
+On the Render path, text and vision both go to Groq: `qwen/qwen3.8-27b` handles images as well as text. On the Colab path, photos go to `HuggingFaceTB/SmolVLM2-2.2B-Instruct` and plain text to `Qwen/Qwen2.5-3B-Instruct`.
 
 ```
- frontend/ (static files)  ──HTTPS──►  trycloudflare tunnel  ──►  Colab: FastAPI + transformers
+ frontend/ (static files)  ──HTTPS──►  Render (FastAPI + GROQ_API_KEY)  ──►  Groq API
    index.html / app.js                                            backend/colab_server.py
 ```
 
 ## Quick start
 
-1. **Backend.** Open [Colab](https://colab.research.google.com), pick **Runtime → Change runtime type → T4 GPU**, paste the whole of [`backend/colab_server.py`](./backend/colab_server.py) into one cell and run it. The first run downloads several GB of weights.
-2. **Tunnel URL.** Wait for the banner line `TESSERACT TUNNEL URL:` and copy the `https://….trycloudflare.com` address under it.
-3. **Frontend.** Serve the frontend folder — `python -m http.server 8080 --directory frontend` — open <http://localhost:8080>, paste the URL into **Tunnel URL** in the sidebar and press **Connect**. The status dot turns green and `/health` is shown.
+Two backends are supported; pick one before you open the frontend.
+
+### Option A — your own Colab GPU
+
+1. Open [Colab](https://colab.research.google.com), pick **Runtime → Change runtime type → T4 GPU**, paste the whole of [`backend/colab_server.py`](./backend/colab_server.py) into one cell and run it. The first run downloads several GB of weights.
+2. Wait for the banner line `TESSERACT TUNNEL URL:` and copy the `https://….trycloudflare.com` address under it.
+3. Serve the frontend folder — `python -m http.server 8080 --directory frontend` — open <http://localhost:8080>, paste the URL into **Tunnel URL** in the sidebar and press **Connect**. The status dot turns green and `/health` is shown.
 
 Re-running the cell is safe: an existing server on the port is reused instead of loading a second copy of the model. The tunnel URL changes every time Colab starts a fresh runtime, so re-paste it when it does (or use `TESSERACT_NO_TUNNEL=1` behind your own tunnel).
 
+### Option B — a cloud backend on Render (no Colab, no GPU)
+
+1. Push `backend/colab_server.py` (and `backend/requirements.txt` if you have one) to the main branch of your repo; Render rebuilds and deploys the container automatically.
+2. On Render, set environment variables: `GROQ_API_KEY` (required) and, optionally, `TESSERACT_API_TEXT_MODEL`, `TESSERACT_API_VISION_MODEL`, `TESSERACT_API_BASE_URL`, `TESSERACT_DATABASE_URL`, `DATABASE_URL`, `TESSERACT_TOKEN`, and any other variables in the table below. Because `GROQ_API_KEY` is set, the server skips downloading PyTorch/Transformers weights and boots straight into API mode.
+3. Point your frontend at the Render URL. The static page (served as-is, with no build step) sends prompts, optional base64 images and conversation history over HTTPS to the relay, which forwards them to Groq and streams the answer back. The repository ships a [`vercel.json`](./vercel.json) that points Vercel at `frontend/`, so the static page can be hosted on Vercel as `https://tesseract-seven-gamma.vercel.app` while the backend runs on Render as `https://tesseract-jt4y.onrender.com` — the two sites live on different hosts, which is why the relay's CORS is wide open by default.
+
+On the free Render tier, the container pauses after 15 minutes with no traffic. The first request after a pause is a cold start and can take 50–60 seconds while Render provisions and boots the container. The free tier allows about 750 instance-hours per month. Groq's free tier has rolling per-minute token and request limits — for example roughly 1,000 output tokens per minute on `qwen/qwen3.8-27b` — and returns HTTP 429 when back-to-back long answers exceed that window. The Render container also has a small, wiped-on-stop filesystem, so only environment variables, the code from GitHub and an external database survive restarts.
+
 ## `backend/`
 
-`colab_server.py` is one file, written to be a single Colab cell: it installs what is missing, loads the models, starts FastAPI on port `8000` and opens the quick tunnel.
+`colab_server.py` is one file. On Colab it is written to be a single cell: it installs what is missing, loads the models, starts FastAPI on port `8000` and opens the quick tunnel. On Render (or any host) it runs as a stateless FastAPI relay: when `GROQ_API_KEY` or `TESSERACT_API_KEY` is set it skips the model weights and talks to the cloud API instead, so no local GPU or model download is needed.
+
+The relay keeps a short prompt budget: the conversation history is trimmed to about `7000` characters before it reaches the model, and each message is capped near `4000` characters. Behind the scenes the server also exposes a search cache (`/search` results are held for 600 seconds so two identical questions in a row do not hit DuckDuckGo twice) and a relevance gate that drops search results that share nothing with the question before it falls back to the unfiltered best result. CORS is wide open by default — `CORSMiddleware` with `allow_origins=["*"]`, `allow_credentials=False`, `allow_methods=["*"]`, `allow_headers=["*"]` — because the static frontend lives on Vercel and the backend lives on Render.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `TESSERACT_TOKEN` | *(empty)* | Requires `X-TESSERACT-Token` on `/chat`, `/search` and `/stop`. The web app never sends that header — it identifies itself with an account bearer token instead — so leave this empty unless you call the API yourself, as `backend/clients/` does. |
-| `TESSERACT_TEXT_MODEL` | `Qwen/Qwen2.5-3B-Instruct` | Text model for turns without an image. Set to `""` to answer everything with the vision model. |
+| `GROQ_API_KEY` / `TESSERACT_API_KEY` | *(empty)* | When set, the server runs in **cloud API mode**: it does not load model weights and sends every turn to an OpenAI-compatible endpoint (`TESSERACT_API_BASE_URL`, default `https://api.groq.com/openai/v1`). `GROQ_API_KEY` is the one Render uses. The web app never sends this key — it identifies itself with an account bearer token instead — so leave these empty unless you call the API yourself, as `backend/clients/` does. |
+| `TESSERACT_API_BASE_URL` | `https://api.groq.com/openai/v1` | The OpenAI-compatible endpoint the relay calls in cloud API mode. |
+| `TESSERACT_API_TEXT_MODEL` | `openai/gpt-oss-120b` | Text model used for turns without an image in cloud API mode. |
+| `TESSERACT_API_VISION_MODEL` | `qwen/qwen3.8-27b` | Vision model used for turns with an image in cloud API mode. |
+| `TESSERACT_TEXT_MODEL` | `Qwen/Qwen2.5-3B-Instruct` | Text model for turns without an image in **local/Colab mode**. Set to `""` to answer everything with the vision model. Ignored when `GROQ_API_KEY` is set. |
 | `TESSERACT_EMBED_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Embeds document chunks and questions so attached files are searched by meaning. Set to `""` to rank them by keywords only. |
 | `TESSERACT_DATABASE_URL` | *(empty)* | Postgres connection string (`DATABASE_URL` also works). When set, chat threads are also stored in that database, so they survive a cleared browser and follow you to another device. |
+| `TESSERACT_TOKEN` | *(empty)* | When set, requires `X-TESSERACT-Token` on `/chat`, `/search` and `/stop`. Leave empty for the web app. |
 | `TESSERACT_FAKE_MODEL` | *(off)* | `1` skips the GPU and returns canned text, for UI work. |
 | `TESSERACT_SKIP_LOAD` | *(off)* | `1` starts the API without loading weights; used by the unit tests. |
 | `TESSERACT_NO_TUNNEL` | *(off)* | `1` skips the quick tunnel when you already expose the port yourself. |
+| `TESSERACT_SYSTEM_PROMPT` | *(built-in)* | Override the built-in TESSERACT creator prompt. The built-in prompt identifies the assistant as TESSERACT created by DIWA and asks for tight prose; set this variable to replace it. |
 | `PORT` | `8000` | Server port. |
 
 | Route | Purpose |
 | --- | --- |
-| `GET /health` | Status, model ids, CUDA availability, search providers, whether a token is required. |
-| `POST /chat` | Answer. JSON in (`messages`, optional `image_base64`, `max_new_tokens`, `stream`, `search`) and either JSON or an SSE stream out. |
+| `GET /health` | Status, mode (`api` / `local` / `fake`), model ids (vision + text), CUDA availability, search providers, embeddings, database and account readiness, whether a token is required, and whether the server is streaming. |
+| `POST /chat` | Answer. JSON in (`messages`, optional `image_base64`, `image_name`, `max_new_tokens`, `stream`, `search`, `model`, `app_name`) and either a single JSON object or an SSE stream out. The server assembles the prompt from the built-in (or overridden) system prompt, the conversation history, any web-search snippets and any image data. |
 | `GET /search?q=` | The web search the app would run, with ranked results. |
 | `POST /embed` | Unit vectors for up to 64 texts. The app uses it to index attached documents, and to embed each question. |
 | `POST /stop` | Cancels the answer currently generating. |
@@ -45,6 +67,10 @@ Re-running the cell is safe: an existing server on the port is reused instead of
 | `POST /auth/logout` | Revoke the bearer token that was sent. |
 | `GET /history` | Every stored chat thread, newest first. Signed in, only that account's. Needs `TESSERACT_DATABASE_URL`, otherwise `503`. |
 | `PUT /history` | Replaces the stored threads with the posted list — the app saves its whole state in one write. |
+| `GET /services` | What optional services are configured (Postgres, accounts, object storage, Neon Functions, AI Gateway, Neon Auth, Realtime) as URLs and booleans only. |
+| `POST /storage/upload`, `GET /storage/files`, `GET /storage/file` | Object storage (S3 API) for file uploads and reads, when `AWS_ENDPOINT_URL_S3` etc. are set. |
+| `POST /functions/{slug}` | Call a Neon Function when `NEON_BRANCH_ID` and `NEON_FUNCTION_HOST_SUFFIX` are set. |
+| `POST /ai/generate` | Send a prompt through the Neon AI Gateway when `NEON_AI_GATEWAY_BASE_URL` and `NEON_AI_GATEWAY_TOKEN` are set. Needs a plan that includes AI Gateway. |
 
 `backend/clients/` holds a dependency-free client for the same API and a terminal chat built on it — see [Clients](#clients).
 
@@ -63,7 +89,7 @@ No build step, no framework, no bundler: the folder is served as-is, and every r
 | `vendor/` | pdf.js and mammoth, used **in the browser** to read PDF and DOCX attachments. Committed, so the site serves them itself; the CDN is only a fallback for a checkout missing the folder. |
 | `logo.png` | The brand mark, used as the icon, the sidebar brand and a CSS mask. |
 
-What stays on the machine: chats (localStorage plus IndexedDB for attachments and their vectors), the tunnel URL, the account token, the theme and the accent colour. Only chat text, image attachments and document chunks (sent once, to be embedded) reach the tunnel, and only chat text reaches Firebase when sync is on. With `TESSERACT_DATABASE_URL` set and the backend Online, the same threads are written to your own Postgres database as well — see [Chat history in Postgres](#chat-history-in-postgres-optional).
+What stays on the machine: chats (localStorage plus IndexedDB for attachments and their vectors), the tunnel or backend URL, the account token, the theme and the accent colour. Chat text and image attachments reach the backend; document chunks are sent once, to be embedded. With `TESSERACT_DATABASE_URL` set and the backend Online, the same threads are also written to your own Postgres database — see [Chat history in Postgres](#chat-history-in-postgres-optional).
 
 | Key | Holds |
 | --- | --- |
@@ -88,10 +114,10 @@ Chats stay in the browser unless you connect a Firebase project. The Spark plan 
 
 ## Chat history in Postgres (optional)
 
-Firebase needs an account and a Google project. If you would rather keep the threads in a database you own, give the backend a Postgres connection string instead; it creates the table on the first save.
+Firebase needs an account and a Google project. If you would rather keep the threads in a database you own, give the backend a Postgres connection string. The same table holds both the guest history and each signed-in account's history.
 
 1. Create a free database at [Neon](https://neon.tech) (Supabase, Aiven or any Postgres works the same way) and copy its connection string: `postgresql://user:password@host/dbname?sslmode=require`.
-2. In Colab, set it before the cell runs the server:
+2. **On Colab**, set it before the cell runs the server:
 
    ```python
    import os
@@ -99,16 +125,20 @@ Firebase needs an account and a Google project. If you would rather keep the thr
    ```
 
    Then paste the whole of `colab_server.py` into the next cell as usual. It installs `psycopg[binary]` because a database is configured.
-3. Run the cell and reload the app. `GET /health` reports `"database": true`; if it says `false`, the variable was not set in the kernel that started the server.
+
+   **On Render**, set `TESSERACT_DATABASE_URL` (or `DATABASE_URL`) as an environment variable on the service.
+3. Reload the app. `GET /health` reports `"database": true`; if it says `false`, the variable was not set in the kernel that started the server, or Postgres refused the connection.
 4. The app pulls `/history` once per page load, merges it with the browser copy (the newest version of each thread wins) and writes back a second after each change. Deleting a chat deletes it from the database, because a save replaces the whole list.
+
+Guest threads belong to the database, not to a person: anyone who can reach the tunnel reads the same guest history, so keep `TESSERACT_TOKEN` set when the tunnel is public. Signed-in accounts use their own rows instead — see [Accounts](#accounts-user-id-and-password).
 
 ## Accounts (user ID and password)
 
 Signing in is optional. **Sign in** in the sidebar opens the **Your account** dialog: pick a user ID (3-32 letters, numbers, `.`, `-` or `_`) and a password of 8+ characters, then **Sign in** or **Create an account**. Every thread saved from then on belongs to that account, and each account keeps its own history. The dialog's **Cloud sync with Firebase instead** link switches to the Google-backed route described below. Accounts live on your own backend, so they need `TESSERACT_DATABASE_URL`; without one the dialog answers that account storage isn't set up yet and chats stay in this browser. Without an account the app keeps chats in this browser and, when a database is set, in the shared guest list. **Log out** returns to guest mode.
 
 - Passwords are hashed with PBKDF2-HMAC-SHA256 and a per-account salt (`240000` rounds); the plain password is never written, logged or returned.
-- Signing in returns a random bearer token. Only its SHA-256 hash is stored, it expires after 30 days, and **Log out** revokes it — other devices stay signed in.
-- Eight wrong passwords within five minutes for the same user ID answer `429` until the window passes.
+- Signing in returns a random bearer token. Only its SHA-256 hash is stored, it expires after 30 days, and **Log out** revokes it.
+- Eight wrong passwords within five minutes for the same user ID answer HTTP 429 until the window passes.
 - The app sends `Authorization: Bearer <token>` with its backend calls. A token that is present but invalid is a `401`, never a fallback to the shared guest history.
 - Chat lists are kept per account in the browser too, so two accounts on one device never see each other's threads. Guest chats stay guest chats; they are not copied into an account.
 
@@ -233,10 +263,12 @@ Neither suite needs a GPU, a model, a browser or a Firebase project. The Python 
 
 ## History
 
+- Added a cloud-API backend mode: with `GROQ_API_KEY` set, `colab_server.py` skips the model weights and runs as a stateless FastAPI relay to Groq, with `qwen/qwen3.8-27b` for text and vision.
+- Defaulted to the hosted backend and removed the sidebar's access-token field; the app now identifies itself with an account bearer token.
 - Replaced `moondream2` with SmolVLM2-2.2B-Instruct and added a separate text model for non-image turns.
 - Added streaming answers, automatic source chips, an optional access token and prompt budgeting.
-- Defaulted to the hosted backend and removed the sidebar's access-token field; the app now identifies itself with an account bearer token.
 - Moved to a softer neutral design with a floating sidebar, suggestion cards and self-hosted fonts; added six accents and live dictation.
 - Added Firebase accounts and cloud chats, a help page and the legal pages.
 - Added embedding-based retrieval for attachments: each document is indexed once on the backend, and ranking mixes the question's similarity to each passage with the keyword score.
-- Split the repository into `frontend/` and `backend/`, and dropped the unused `logo-mark.png`.
+- Split the repository into `frontend/` and `backend/`.
+- Documented the Render path in README and the help guide: stateless FastAPI relay, Groq (`qwen/qwen3.8-27b` for text and vision), cold start / 15-minute idle pause / 50–60s wake, 750 free instance-hours, Groq per-minute token limits and HTTP 429, ephemeral container filesystem, automatic rebuild on push to the repo's main branch, CORS and the account bearer token that the web app sends.
